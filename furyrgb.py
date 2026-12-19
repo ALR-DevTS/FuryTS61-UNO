@@ -1,0 +1,1310 @@
+#!/usr/bin/env python3
+"""FuryRGB TS61 3.2 para el teclado FuryCube RFG61 (firmware con hotfix Stage 2 verificado).
+Sin operaciones de firmware: solo comandos HID de iluminación en tiempo de ejecución."""
+import random
+import argparse, array, colorsys, concurrent.futures, json, math, os, select
+import shutil, subprocess, sys, threading, time
+from pathlib import Path
+
+VERSION="3.2"
+FPS_OPTIONS=(10,15,20,30,45,60,90,120)
+AUDIO_DEFAULTS=("#2678ff","#45ff26","#ff4926","#8053ff")
+MAGIC=bytes.fromhex("86 54 53 02")
+DESCRIPTOR=bytes.fromhex("06 00 ff 09 01 a1 01 15 00 26 ff 00 75 08 95 40 09 01 81 02 95 40 09 01 91 02 95 40 09 01 b1 02 c0")
+SLOTS=116
+# Candidate serpentine map; physical position not yet calibrated on this board.
+DEFAULT_MAP=list(bytes.fromhex("2f 30 31 32 33 34 35 36 37 38 39 3a 3b 3c 2e 2d 2c 2b 2a 29 28 27 26 25 24 23 22 21 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f 20 10 0f 0e 0d 0c 0b 0a 09 08 07 06 05 13 12 11 00 01 02 03 04"))
+ROWS=[
+ [(k,1) for k in ["Esc","1","2","3","4","5","6","7","8","9","0","-","="]]+[("Backspace",2)],
+ [("Tab",1.5)]+[(k,1) for k in "Q W E R T Y U I O P [ ]".split()]+[("\\",1.5)],
+ [("Caps",1.75)]+[(k,1) for k in "A S D F G H J K L ; '".split()]+[("Enter",2.25)],
+ [("Shift",2.25)]+[(k,1) for k in "Z X C V B N M , . /".split()]+[("Shift",2.75)],
+ [("Ctrl",1.25),("Win",1.25),("Alt",1.25),("Space",6.25),("Alt",1.25),("Fn",1.25),("Menu",1.25),("Ctrl",1.25)]
+]
+KEYS=[(r,c,label,width) for r,row in enumerate(ROWS) for c,(label,width) in enumerate(row)]
+assert len(KEYS)==len(DEFAULT_MAP)==61
+CONFIG=Path(os.environ.get("XDG_CONFIG_HOME",str(Path.home()/".config")))/"furyrgb"/"studio.json"
+UDEV='SUBSYSTEM=="hidraw", KERNELS=="0003:0603:0061.*", IMPORT{builtin}="usb_id"\nSUBSYSTEM=="hidraw", ENV{ID_VENDOR_ID}=="0603", ENV{ID_MODEL_ID}=="0061", ENV{ID_USB_INTERFACE_NUM}=="02", TAG+="uaccess"'
+
+def discover():
+    nodes=[]
+    for p in Path("/sys/bus/hid/devices").glob("0003:0603:0061.*"):
+        try:
+            if (p/"report_descriptor").read_bytes()==DESCRIPTOR:
+                nodes.extend((p/"hidraw").iterdir())
+        except OSError:continue
+    if len(nodes)!=1:raise RuntimeError("Conecta exactamente un FuryCube RFG61 en modo normal.")
+    return Path("/dev")/nodes[0].name
+
+def color(s):
+    if not isinstance(s,str) or len(s)!=7 or s[0]!="#":raise ValueError("Color inválido")
+    return tuple(bytes.fromhex(s[1:]))
+
+def hexcolor(rgb):return "#%02x%02x%02x"%tuple(rgb)
+
+def hsv(h,s=1,v=1):return tuple(round(x*255) for x in colorsys.hsv_to_rgb(h%1,s,v))
+
+# ═══════════════════════════ Motor de efectos de música ═══════════════════════════
+# Cada estilo recibe un contexto `k` (posición de la tecla + niveles de audio + tiempo)
+# y devuelve (color, intensidad). `color` puede ser un índice 0-3 de la paleta de audio
+# (graves, medios, agudos, pulso), un "#rrggbb" o una tupla RGB.
+tau=math.tau
+QUANT=40   # niveles de intensidad: menos diferencias entre frames = menos tráfico USB = más FPS reales
+CATEGORIES=("Espectro","Ondas","Radiales","Partículas","Ambiente")
+
+def cl(v):return 0.0 if v<0 else 1.0 if v>1 else v
+
+# Geometría fija de cada tecla (se calcula una sola vez): fila, columna, x, y, banda, distancia al centro, ángulo
+GEO=[]
+for _r,_c,_k,_w in KEYS:
+    _x=(sum(w for _,w in ROWS[_r][:_c])+_w/2)/15;_y=_r/4
+    GEO.append((_r,_c,_x,_y,min(2,int(_x*3)),math.hypot((_x-.5)*2,_y-.5),math.atan2(_y-.5,_x-.5)/tau))
+del _r,_c,_k,_w,_x,_y
+
+class Ctx:
+    __slots__=("r","c","x","y","band","d","angle","level","levels","bass","mid","high","volume","now")
+
+STYLES={}   # nombre -> (categoría, función)
+def reg(cat,name,fn):STYLES[name]=(cat,fn)
+def V(k,x):return k.volume*cl(x)
+def wave(a):return .5+.5*math.sin(a)
+def rgb_hue(h):return hexcolor(hsv(h))
+
+# ── Espectro ──
+reg("Espectro","Espectro",lambda k:(k.band,min(1,k.level*1.5) if k.level>(4-k.r)/5 else .01))
+reg("Espectro","Ecualizador",lambda k:(k.band,cl(k.level*5-(4-k.r))))
+reg("Espectro","Picos",lambda k:(k.band,1 if k.r==4-round(k.level*4) else .3 if k.r>4-round(k.level*4) else .02))
+reg("Espectro","Espectro arcoíris",lambda k:(rgb_hue(k.x*.8+k.now*.05),min(1,k.level*1.5) if k.level>(4-k.r)/5 else .01))
+reg("Espectro","VU Meter",lambda k:(rgb_hue(.33*(1-k.x)),1 if k.x<k.volume else .03))
+reg("Espectro","Barras horizontales",lambda k:(k.r%3,k.levels[k.r%3] if k.x<k.levels[k.r%3] else 0))
+reg("Espectro","Barras dobles",lambda k:(1,V(k,1 if min(k.y,1-k.y)<k.level*.5 else 0)))
+reg("Espectro","Cortina",lambda k:(2,V(k,1 if k.y<k.level else 0)))
+reg("Espectro","Espejo",lambda k:(k.band,k.volume if abs(k.x-.5)*2<k.volume else 0))
+reg("Espectro","Columnas espejo",lambda k:(0,V(k,1 if abs(k.x-.5)*2<k.level else 0)))
+reg("Espectro","Filas espejo",lambda k:(1,V(k,1 if abs(k.y-.5)*2<k.level else 0)))
+reg("Espectro","Dos tonos",lambda k:(0,k.bass) if k.x<.5 else (2,k.high))
+reg("Espectro","Graves",lambda k:(0,k.bass))
+reg("Espectro","Medios",lambda k:(1,k.mid))
+reg("Espectro","Agudos",lambda k:(2,k.high))
+reg("Espectro","Pulso",lambda k:(3,k.volume))
+
+# ── Ondas ──
+reg("Ondas","Onda",lambda k:(k.band,V(k,(.5+.5*math.cos(tau*(k.x*1.5-k.now*1.8)))**2)))
+reg("Ondas","Onda inversa",lambda k:(k.band,V(k,(.5+.5*math.cos(tau*(k.x*1.5+k.now*1.8)))**2)))
+reg("Ondas","Doble onda",lambda k:(1,V(k,(.5+.5*math.cos(k.x*15-k.now*5))*(.5+.5*math.cos(k.y*8+k.now*3)))))
+reg("Ondas","Diagonal",lambda k:(2,V(k,wave((k.x+k.y)*12-k.now*5)**2)))
+reg("Ondas","Diagonal inversa",lambda k:(3,V(k,wave((k.x-k.y)*12-k.now*5)**2)))
+reg("Ondas","Serpiente",lambda k:(0,V(k,1-abs(k.y-(.5+.4*math.sin(k.x*8-k.now*4)))*5)))
+reg("Ondas","Océano",lambda k:(2,V(k,wave(k.x*9+k.y*5-k.now*3))))
+reg("Ondas","Prisma",lambda k:(3,V(k,.5+.5*math.cos(k.x*15+k.y*6-k.now*3))))
+reg("Ondas","Marea",lambda k:(1,V(k,1-abs(k.y-(.5+.45*math.sin(k.x*5-k.now*2.5)*min(1,k.bass*1.6)))*4)))
+reg("Ondas","Zigzag",lambda k:(2,V(k,1-abs(k.y-abs(((k.x*4-k.now*2)%2)-1))*4)))
+
+# ── Radiales ──
+def shock(k):
+    ph=(k.now*1.1)%1
+    return 0,k.bass*cl(1-abs(k.d-ph*1.3)*4)*(1-ph)
+reg("Radiales","Radial",lambda k:(3,V(k,1-abs(k.d-k.bass)*3)))
+reg("Radiales","Diamante",lambda k:(0,V(k,1-abs(abs(k.x-.5)*2+abs(k.y-.5)-k.bass)*3)))
+reg("Radiales","Anillos",lambda k:(1,V(k,1-abs((k.d*3-k.now*2)%1-.5)*3)))
+reg("Radiales","Explosión",lambda k:(2,V(k,1-abs(k.d-k.volume)*5)))
+reg("Radiales","Túnel",lambda k:(3,V(k,1-abs((k.d*4+k.now*2)%1-.5)*4)))
+reg("Radiales","Corazón",lambda k:(0,V(k,1-abs(k.d-(.2+k.bass*.5))*4)))
+reg("Radiales","Latido",lambda k:(2,V(k,1-abs(k.d-k.bass*.7)*5)))
+reg("Radiales","Ondas de choque",shock)
+reg("Radiales","Espiral",lambda k:(0,V(k,(.5+.5*math.cos(k.angle*tau+k.d*12-k.now*4))**3)))
+reg("Radiales","Vórtice",lambda k:(rgb_hue(k.angle+k.d*.5+k.now*.1),V(k,.5+.5*math.cos(k.angle*tau*2+k.d*10-k.now*5))))
+reg("Radiales","Caleidoscopio",lambda k:(int(abs(k.x-.5)*6)%3,V(k,(.5+.5*math.cos(abs(k.x-.5)*14+abs(k.y-.5)*8-k.now*3))**2)))
+reg("Radiales","Radar",lambda k:(1,V(k,1-((k.angle-k.now*.5)%1)*4)))
+reg("Radiales","Órbita",lambda k:(2,V(k,1-math.hypot(k.x-(.5+.4*math.cos(k.now*3)),k.y-(.5+.4*math.sin(k.now*3)))*5)))
+reg("Radiales","Centro",lambda k:(1,V(k,1 if k.d<k.volume else 0)))
+reg("Radiales","Borde",lambda k:(0,V(k,1 if min(k.x,1-k.x,k.y,1-k.y)<k.volume*.3 else 0)))
+reg("Radiales","Esquinas",lambda k:(2,V(k,1 if math.hypot(min(k.x,1-k.x),min(k.y,1-k.y))<k.volume*.6 else 0)))
+reg("Radiales","Cruce",lambda k:(3,V(k,1 if min(abs(k.x-.5),abs(k.y-.5))<k.volume*.2 else 0)))
+
+# ── Partículas ──
+def matrix(k):
+    head=(k.now*(.5+((k.c*37)%7)/9)+k.c*.31)%1.5
+    dy=head-k.y
+    return 1,((.2+.8*k.volume)*cl(1-dy*2.5) if dy>=0 else 0)
+def fireflies(k):
+    ph=math.sin(k.now*(1+((k.c*7+k.r*3)%5)/4)+k.c*2.1+k.r*1.3)
+    return 3,max(0,ph)**6*(.3+.7*k.volume)
+def fireworks(k):
+    n=int(k.now/1.1);ph=(k.now/1.1)%1
+    cx=.15+.7*abs(math.sin(n*12.9898));cy=.2+.6*abs(math.sin(n*78.233))
+    dd=math.hypot(k.x-cx,(k.y-cy)*1.8)
+    return rgb_hue(n*.173),cl(1-abs(dd-ph*.55)*7)*(1-ph)*(.4+.6*k.volume)
+def lightning(k):
+    f=int(k.now*14);cc=(f*7+3)%14
+    on=abs(k.c-cc)<=1 or (k.r*5+k.c*3+f)%11==0
+    return 3,(cl((k.high-.3)*3) if on else 0)
+def snow(k):
+    yy=(k.now*.35+((k.c*53)%11)/11)%1
+    return 3,((.3+.7*k.volume)*cl(1-abs(k.y-yy)*5) if (k.c*29)%3 else 0)
+reg("Partículas","Lluvia",lambda k:(k.band,k.level*max(0,1-abs(k.y-((k.now*1.5+k.c*.37)%1))*4)))
+reg("Partículas","Cascada inversa",lambda k:(3,V(k,1-abs(k.y-(1-(k.now*1.5+k.c*.37)%1))*4)))
+reg("Partículas","Matrix",matrix)
+reg("Partículas","Nieve",snow)
+reg("Partículas","Estrellas",lambda k:(3,V(k,((math.sin(k.c*77+k.r*31+int(k.now*5)*19)+1)/2)**8)))
+reg("Partículas","Chispas",lambda k:(0,V(k,((math.sin(k.c*43+k.r*17+int(k.now*9)*13)+1)/2)**4)))
+reg("Partículas","Luciérnagas",fireflies)
+reg("Partículas","Píxeles",lambda k:(1,V(k,1 if ((k.c*17+k.r*31+int(k.now*7)*11)%19)/19<k.level else 0)))
+reg("Partículas","Fuegos artificiales",fireworks)
+reg("Partículas","Relámpago",lightning)
+reg("Partículas","Cometa",lambda k:(3,k.volume*max(0,1-((k.now*1.3-k.x)%1)*4)))
+
+# ── Ambiente ──
+def fire(k):
+    h=cl(k.volume*1.2+.15*math.sin(k.now*9+k.c*1.7));t=(1-k.y)/(h+.25)
+    return rgb_hue(.01+.11*cl(t)),cl(1-t)*(.2+.8*k.volume)
+reg("Ambiente","Fuego",fire)
+reg("Ambiente","Arcoíris",lambda k:(rgb_hue(k.x+k.now*.15+k.y*.12),k.volume))
+reg("Ambiente","Degradado vivo",lambda k:(rgb_hue(k.x*.6+k.now*.08+k.volume*.3),.25+.75*k.volume))
+reg("Ambiente","Aurora",lambda k:((k.band+int(k.now/3))%3,V(k,wave(k.x*7+k.y*3-k.now*2))))
+reg("Ambiente","Lava",lambda k:(1,V(k,wave(k.x*7+math.sin(k.y*5+k.now)*2-k.now*2)**2)))
+reg("Ambiente","Nebulosa",lambda k:(3,V(k,wave(k.x*9+math.cos(k.y*8-k.now)+k.now)**2)))
+reg("Ambiente","Plasma",lambda k:(0,V(k,.5+.5*math.sin(k.x*10+k.now*3)*math.cos(k.y*9-k.now*2))))
+reg("Ambiente","Respiración",lambda k:(3,V(k,wave(k.now*2))))
+reg("Ambiente","Ajedrez",lambda k:((k.r+k.c)%2,k.levels[(k.r+k.c)%2]))
+reg("Ambiente","Mosaico",lambda k:(2,V(k,k.levels[(k.r+k.c)%3]/max(k.volume,.001))))
+
+AUDIO_STYLES=tuple(STYLES)
+_ORIGINALES=("Espectro","Pulso","Graves","Medios","Agudos","Onda","Onda inversa","Radial","Espejo","Lluvia","Arcoíris","Ecualizador","Ajedrez","Aurora","Cometa","Barras horizontales",
+    "Diamante","Anillos","Explosión","Túnel","Corazón","Doble onda","Diagonal","Diagonal inversa","Serpiente","Radar","Órbita","Estrellas","Chispas","Lava","Océano","Respiración",
+    "Columnas espejo","Filas espejo","Cortina","Cascada inversa","Borde","Centro","Esquinas","Cruce","Espiral","Píxeles","Mosaico","Nebulosa","Plasma","Barras dobles","Latido","Prisma")
+assert all(n in STYLES for n in _ORIGINALES)   # los perfiles guardados siguen siendo válidos
+assert all(c in CATEGORIES for c,_ in STYLES.values())
+
+def audio_palette(levels,style,colors,now=None):
+    """Devuelve los 61 colores (hex) del teclado para un estilo, niveles (graves, medios, agudos) y tiempo."""
+    now=time.monotonic() if now is None else now
+    entry=STYLES.get(style)
+    if entry is None:return ["#000000"]*61
+    fn=entry[1];rgb=[color(c) for c in colors]
+    k=Ctx();k.levels=levels;k.bass,k.mid,k.high=levels;k.volume=max(levels);k.now=now
+    out=[]
+    for r,c,x,y,band,d,angle in GEO:
+        k.r=r;k.c=c;k.x=x;k.y=y;k.band=band;k.d=d;k.angle=angle;k.level=levels[band]
+        col,v=fn(k)
+        base=rgb[col] if type(col) is int else color(col) if isinstance(col,str) else col
+        v=round(cl(v)*QUANT)/QUANT
+        out.append(hexcolor(tuple(round(ch*v) for ch in base)))
+    return out
+
+# Paletas de colores para el modo música (graves, medios, agudos, pulso)
+AUDIO_PALETTES={"Original":AUDIO_DEFAULTS,"Neón":("#ff00ea","#7a00ff","#00e5ff","#ffffff"),
+    "Fuego":("#ff1a00","#ff8a00","#ffe14d","#ffffff"),"Océano":("#0033ff","#00a2ff","#00f0ff","#ffffff"),
+    "Atardecer":("#ff2e63","#ff8a00","#a64dff","#ffd166"),"Bosque":("#00a844","#7dff4d","#d6ff4d","#ffffff"),
+    "Hielo":("#2a6cff","#8fe3ff","#ffffff","#b9a7ff")}
+
+# Degradados para pintar el teclado (lista de colores intermedios)
+GRADIENTS={"Arcoíris":["#ff0000","#ffff00","#00ff00","#00ffff","#0000ff","#ff00ff","#ff0000"],
+    "Fuego":["#ff0000","#ff7a00","#ffd000"],"Océano":["#001a66","#0077ff","#00f0ff"],
+    "Atardecer":["#ff2e63","#ff8a00","#ffd166","#7b2ff7"],"Neón":["#ff00ea","#7a00ff","#00e5ff"],
+    "Bosque":["#003d1a","#00b84a","#c8ff4d"],"Hielo":["#ffffff","#8fe3ff","#2a6cff"],
+    "Sakura":["#ffd6e8","#ff7eb6","#b05cff"]}
+
+def frame_for(mapping,palette,brightness):
+    if len(mapping)!=61 or len(set(mapping))!=61 or not all(type(i)is int and 0<=i<SLOTS for i in mapping):
+        raise ValueError("Mapa inválido")
+    frame=bytearray(SLOTS*3)
+    scale=max(0,min(100,brightness))/100
+    for i,c in zip(mapping,palette):
+        frame[i*3:i*3+3]=bytes(round(x*scale) for x in color(c))
+    return bytes(frame)
+
+def changed_blocks(frame,previous=None):
+    """Group changed slots into chunks of at most 19, including nearby gaps."""
+    if len(frame)!=SLOTS*3 or (previous is not None and len(previous)!=SLOTS*3):
+        raise ValueError("Frame incorrecto")
+    if previous is None:
+        return [(i,min(19,SLOTS-i)) for i in range(0,SLOTS,19)]
+    indices=[i for i in range(SLOTS) if frame[i*3:i*3+3]!=previous[i*3:i*3+3]]
+    result=[]
+    while indices:
+        start=indices[0]
+        end=next((k for k,x in enumerate(indices) if x>=start+19),len(indices))
+        result.append((start,indices[end-1]-start+1))
+        indices=indices[end:]
+    return result
+
+class HID:
+    def __enter__(self):
+        self.path=discover()
+        self.fd=os.open(self.path,os.O_RDWR|os.O_NONBLOCK)
+        return self
+    def __exit__(self,*_):os.close(self.fd)
+    def exchange(self,body,expected):
+        pkt=(b"\0"+body).ljust(65,b"\0")
+        if len(pkt)!=65 or os.write(self.fd,pkt)!=65:raise RuntimeError("Envío HID incompleto")
+        if not select.select([self.fd],[],[],1.5)[0]:raise RuntimeError("Sin respuesta del teclado")
+        r=os.read(self.fd,64)
+        if len(r)!=64 or not r.startswith(expected):raise RuntimeError("Respuesta HID inesperada: "+r[:12].hex(" "))
+        return r
+    def custom(self,op,extra=b""):
+        if op not in (0,1,2,3,4):raise ValueError("Operación no autorizada")
+        r=self.exchange(MAGIC+bytes([op])+extra,MAGIC)
+        if r[4]!=0 or r[6:8]!=bytes([19,116]):raise RuntimeError("Modo personalizado rechazado: "+r[:8].hex(" "))
+        return bool(r[5])
+    def native(self,op,val=0):
+        if not ((op==1 and val==0) or (op==2 and val in (0,1)) or (op==3 and 1<=val<=20)):
+            raise ValueError("Operación nativa no autorizada")
+        return self.exchange(bytes([0x85,op,val]),bytes([0x85,op]))
+    def send_frame(self,frame,previous=None):
+        if len(frame)!=SLOTS*3:raise ValueError("Frame incorrecto")
+        if previous is None and not self.custom(0):
+            if not self.native(1)[2]:self.native(2,1)
+            if not self.custom(1):raise RuntimeError("No se activó el modo personalizado")
+            previous=None
+        blocks=changed_blocks(frame,previous)
+        if not blocks:return
+        for start,n in blocks:
+            if not self.custom(2,bytes([start,n])+frame[start*3:(start+n)*3]):
+                raise RuntimeError("El teclado salió del modo personalizado")
+        if not self.custom(3):raise RuntimeError("No se confirmó el frame")
+    def exit_custom(self):self.custom(4)
+
+class Demo:
+    def __enter__(self):return self
+    def __exit__(self,*_):pass
+    def custom(self,op,extra=b""):return op!=4
+    def native(self,op,val=0):return bytes([0x85,op,1,val])+bytes(60)
+    def send_frame(self,frame,previous=None):assert len(frame)==348
+    def exit_custom(self):pass
+
+class AudioMonitor:
+    """Read only the default output monitor, never the microphone."""
+    def __init__(self):self.proc=None;self.stop_event=threading.Event();self.levels=(0,0,0);self.error=None
+    def start(self):
+        if not shutil.which("pactl") or not shutil.which("parec"):
+            raise RuntimeError("Faltan pactl/parec (instala libpulse).")
+        sink=subprocess.check_output(["pactl","get-default-sink"],text=True,timeout=3).strip()
+        monitor=sink+".monitor"
+        sources=subprocess.check_output(["pactl","list","short","sources"],text=True,timeout=3)
+        if not any(len(line.split())>1 and line.split()[1]==monitor for line in sources.splitlines()):
+            raise RuntimeError("No se encontró el monitor de la salida de audio.")
+        self.proc=subprocess.Popen(["parec","--raw","--format=s16le","--rate=16000","--channels=1","--latency-msec=20","--process-time-msec=10","--device="+monitor],
+                                    stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
+        threading.Thread(target=self.read,daemon=True).start()
+        return monitor
+    def read(self):
+        bass=mid=0.0;peak=[.025]*3;prev=[0.0]*3
+        try:
+            while not self.stop_event.is_set():
+                data=self.proc.stdout.read(320)
+                if not data:break
+                if len(data)%2:data+=self.proc.stdout.read(1)
+                if len(data)%2:break
+                samples=array.array("h",data)
+                if sys.byteorder!="little":samples.byteswap()
+                sums=[0.0]*3
+                for s in samples:
+                    x=s/32768.0
+                    bass+=.065*(x-bass);mid+=.43*(x-mid)
+                    for i,v in enumerate((bass,mid-bass,x-mid)):sums[i]+=v*v
+                for i in range(3):
+                    v=math.sqrt(sums[i]/max(1,len(samples)))
+                    peak[i]=max(v,peak[i]*.997,.025)
+                    a=max(0,min(1,v/peak[i]))
+                    if v<.002:a=0
+                    prev[i]=.85*a+.15*prev[i] if a>prev[i] else .65*a+.35*prev[i]
+                self.levels=tuple(prev)
+            if not self.stop_event.is_set():self.error="La captura de audio terminó."
+        except Exception as exc:
+            if not self.stop_event.is_set():self.error=str(exc)
+    def stop(self):
+        self.stop_event.set()
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:self.proc.wait(timeout=.5)
+            except subprocess.TimeoutExpired:self.proc.kill()
+
+
+# ═══════════════════════════════ Conexión al teclado ═══════════════════════════════
+class HIDPersistent(HID):
+    """HID que vacía respuestas viejas antes de cada envío (la conexión se mantiene abierta)."""
+    def exchange(self,body,expected):
+        while select.select([self.fd],[],[],0)[0]:
+            try:os.read(self.fd,64)
+            except BlockingIOError:break
+        return super().exchange(body,expected)
+
+class Link:
+    """Mantiene el dispositivo abierto entre envíos: no se vuelve a buscar el teclado en cada frame (más FPS)."""
+    def __init__(self,factory):self.factory=factory;self.dev=None
+    def run(self,fn):
+        try:
+            if self.dev is None:
+                dev=self.factory();dev.__enter__();self.dev=dev
+            return fn(self.dev)
+        except Exception:
+            self.close();raise
+    def close(self):
+        dev,self.dev=self.dev,None
+        if dev is not None:
+            try:dev.__exit__(None,None,None)
+            except Exception:pass
+
+# ═══════════════════════════════ Interfaz gráfica ═══════════════════════════════
+try:
+    import tkinter as tk
+    from tkinter import colorchooser, filedialog, messagebox, ttk
+except ImportError:
+    tk=None
+
+# Interface-only themes; hardware colors, audio effects and profiles stay unchanged.
+# Palette order: background, header, card, input, border, text, muted, hover, canvas, board.
+NEUTRAL=("#090b0f","#10141a","#171c24","#212835","#2a3340","#eef2f6","#8793a3","#2e3848","#0b0e13","#12171f")
+PURPLE=("#100b19","#181125","#20162f","#302143","#493461","#f5eeff","#b7a5cd","#402b5d","#130d20","#1b112b")
+THEMES={
+    "Violeta":(PURPLE,"#7541cf","#c8a9ff",False,False),
+    "Fury Rojo":(("#110b0d","#1d1216","#26181c","#36242a","#50323b","#fff1f2","#c4a3aa","#482e37","#160d10","#211318"),"#c73f45","#ff9a9e",False,False),
+    "Cian":(("#081217","#102026","#152b33","#203d46","#34545f","#e7faff","#a5cbd5","#2b505d","#0b191e","#10272e"),"#087d93","#80efff",False,False),
+    "Verde":(("#0b150f","#12221a","#1a2c22","#253f30","#385847","#effff3","#aacbb7","#30543f","#0c1b12","#16291d"),"#237c4a","#9aefb5",False,False),
+    "OLED":(("#000000","#080808","#111111","#1a1a1a","#353535","#fafafa","#adadad","#303030","#030303","#0a0a0a"),"#454545","#dedede",False,False),
+    "Azul medianoche":(("#091326","#0e1d38","#142847","#1e365a","#34517d","#eff5ff","#a9c0e6","#2a4471","#0b1830","#11213e"),"#285cc7","#a2c5ff",False,False),
+    "Rosa neón":(("#180c1b","#241229","#331a39","#48244d","#66376b","#fff0ff","#d8afd9","#5c3066","#1c1021","#28142f"),"#a733a5","#f4a4ec",False,False),
+    "Claro":(("#edf0f6","#f8f9fc","#ffffff","#e4e9f2","#c0cad9","#19243a","#4e5d76","#d4ddec","#e0e5ef","#f1f4f9"),"#3459ce","#24449f",True,False),
+    "Retro Blocks":(("#b9c4cf","#e2e5e7","#f4f5f3","#d7dcdf","#8695a1","#202a33","#465560","#bec9d1","#a8b8c6","#e4e8e9"),"#275bb3","#163b7b",True,True),
+}
+DEFAULT_THEME="Violeta"
+THEME_REVISION=2
+BG,PANEL,CARD,CARD2,LINE,FG,MUTED,HOVER,CANVAS_BG,BOARD_BG=PURPLE
+_,ACCENT,ACCENT2,IS_LIGHT,IS_RETRO=THEMES[DEFAULT_THEME]
+OK="#37d67a";BAD="#ff5a4d"
+
+def apply_theme(name):
+    global ACCENT,ACCENT2,BG,PANEL,CARD,CARD2,LINE,FG,MUTED,HOVER,CANVAS_BG,BOARD_BG,IS_LIGHT,IS_RETRO,OK,BAD
+    name=name if name in THEMES else DEFAULT_THEME
+    palette,ACCENT,ACCENT2,IS_LIGHT,IS_RETRO=THEMES[name]
+    BG,PANEL,CARD,CARD2,LINE,FG,MUTED,HOVER,CANVAS_BG,BOARD_BG=palette
+    OK,BAD=("#19743e","#b62d31") if IS_LIGHT else ("#37d67a","#ff5a4d")
+
+def saved_theme():
+    try:
+        profile=json.loads(CONFIG.read_text())
+        # Migrate the appearance once; existing LED maps and colors are left unchanged.
+        if profile.get("theme_revision")!=THEME_REVISION:return DEFAULT_THEME
+        name=profile.get("theme",DEFAULT_THEME)
+    except (OSError,ValueError,AttributeError):name=DEFAULT_THEME
+    return name if name in THEMES else DEFAULT_THEME
+
+def mix(a,b,t):
+    return hexcolor(tuple(round(x+(y-x)*t) for x,y in zip(color(a),color(b))))
+def shade(c,f):return hexcolor(tuple(min(255,round(x*f)) for x in color(c)))
+def lum(rgb):return .299*rgb[0]+.587*rgb[1]+.114*rgb[2]
+def contrast_text(c):
+    def linear(x):
+        x=x/255
+        return x/12.92 if x<=.04045 else ((x+.055)/1.055)**2.4
+    r,g,b=map(linear,color(c));l=.2126*r+.7152*g+.0722*b
+    return "#ffffff" if 1.05/(l+.05)>=(l+.05)/.05 else "#09060f"
+
+def gradient_at(stops,t):
+    t=cl(t)*(len(stops)-1);i=min(int(t),len(stops)-2);return mix(stops[i],stops[i+1],t-i)
+def rrect(x1,y1,x2,y2,r):
+    return [x1+r,y1,x1+r,y1,x2-r,y1,x2-r,y1,x2,y1,x2,y1+r,x2,y1+r,x2,y2-r,x2,y2-r,x2,y2,x2-r,y2,x2-r,y2,
+            x1+r,y2,x1+r,y2,x1,y2,x1,y2-r,x1,y2-r,x1,y1+r,x1,y1+r,x1,y1]
+
+# ── Widgets con el estilo de la app ──
+def label(p,text="",size=10,fg=None,bold=False,bg=None,var=None,**kw):
+    opts={"textvariable":var} if var is not None else {"text":text}
+    return tk.Label(p,bg=bg or p.cget("bg"),fg=fg or FG,font=("TkDefaultFont",size,"bold" if bold else "normal"),**opts,**kw)
+
+def button(p,text,cmd,kind="normal",size=10,padx=12,pady=7,**kw):
+    bgc={"normal":CARD2,"accent":ACCENT,"ghost":CARD}[kind]
+    hov={"normal":HOVER,"accent":ACCENT2,"ghost":CARD2}[kind]
+    fgc=contrast_text(bgc) if kind=="accent" else FG
+    hfg=contrast_text(hov) if kind=="accent" else FG
+    b=tk.Button(p,text=text,command=cmd,bg=bgc,fg=fgc,activebackground=hov,activeforeground=hfg,relief="raised" if IS_RETRO else "flat",bd=2 if IS_RETRO else 0,
+                padx=padx,pady=pady,cursor="hand2",highlightthickness=0,font=("TkDefaultFont",size,"bold" if kind=="accent" else "normal"),**kw)
+    b.bind("<Enter>",lambda e:b.configure(bg=hov,fg=hfg));b.bind("<Leave>",lambda e:b.configure(bg=bgc,fg=fgc))
+    return b
+
+def toggle(p,text,var,value):
+    return tk.Radiobutton(p,text=text,variable=var,value=value,indicatoron=0,anchor="w",bg=CARD2,fg=FG,selectcolor=mix(CARD2,ACCENT,.30),
+        activebackground=HOVER,activeforeground=FG,relief="raised" if IS_RETRO else "flat",bd=2 if IS_RETRO else 0,padx=12,pady=5,cursor="hand2",highlightthickness=0)
+
+def check(p,text,var,cmd=None,bg=None):
+    bg=CARD if bg is None else bg
+    return tk.Checkbutton(p,text=text,variable=var,command=cmd,bg=bg,fg=FG,selectcolor=CARD2,activebackground=bg,activeforeground=FG,
+        highlightthickness=0,bd=0,cursor="hand2")
+
+def slider(p,text,var,lo,hi,cmd=None,fmt="{}"):
+    bg=p.cget("bg");f=tk.Frame(p,bg=bg);top=tk.Frame(f,bg=bg);top.pack(fill="x")
+    label(top,text,9,MUTED,bg=bg).pack(side="left")
+    val=tk.Label(top,bg=bg,fg=FG,font=("TkDefaultFont",9,"bold"));val.pack(side="right")
+    def update(*_):
+        try:val.configure(text=fmt.format(var.get()))
+        except tk.TclError:pass
+    tk.Scale(f,from_=lo,to=hi,orient="horizontal",variable=var,showvalue=0,sliderrelief="flat",sliderlength=18,width=10,bd=0,
+        highlightthickness=0,bg=ACCENT,troughcolor=CARD2,activebackground=ACCENT2,command=lambda v:cmd() if cmd else None).pack(fill="x")
+    var.trace_add("write",update);update()
+    return f
+
+def card(p,title):
+    outer=tk.Frame(p,bg=CARD,highlightbackground=LINE,highlightthickness=1)
+    head=tk.Frame(outer,bg=CARD);head.pack(fill="x",padx=12,pady=(9,4))
+    tk.Frame(head,bg=ACCENT,width=3,height=12).pack(side="left",padx=(0,7))
+    label(head,title.upper(),9,MUTED,True,bg=CARD).pack(side="left")
+    inner=tk.Frame(outer,bg=CARD);inner.pack(fill="both",expand=True,padx=12,pady=(0,10))
+    return outer,inner,head
+
+class Studio:
+    PAGES=("Iluminación","Música","Efectos nativos","Calibración")
+    TOOLS=(("brush","Pincel","B"),("erase","Borrador","E"),("pick","Cuentagotas","I"),("fill","Relleno","G"),("select","Selección","S"),("gradient","Degradado","D"))
+    CURSORS={"brush":"pencil","erase":"circle","pick":"target","fill":"spraycan","select":"arrow","gradient":"crosshair"}
+    SWATCHES=("#ff0000","#ff7a00","#ffd000","#a6ff00","#00ff40","#00ffc8","#00d0ff","#0060ff","#4000ff","#a000ff","#ff00e5","#ff0070","#ffffff","#a8b3c2","#4a5566","#000000")
+    MODS=("Ctrl","Win","Alt","Fn","Menu","Shift","Caps","Tab")
+
+    # ───────────────────────────── construcción ─────────────────────────────
+    def __init__(self,demo=False,theme=DEFAULT_THEME):
+        self.demo=demo;self.theme_name=theme
+        self.link=Link(Demo if demo else HIDPersistent)
+        self.executor=concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.root=root=tk.Tk()
+        root.title(f"FuryRGB TS61 {VERSION}");root.geometry("1200x800");root.minsize(1040,660);root.configure(bg=BG)
+        root.option_add("*Font",("TkDefaultFont",10))
+        for opt,val in (("background",CARD2),("foreground",FG),("selectBackground",ACCENT),("selectForeground",contrast_text(ACCENT))):
+            root.option_add("*TCombobox*Listbox."+opt,val)
+        self.init_state();self.init_styles();self.build_menu();self.build_header();self.build_statusbar();self.build_body();self.bind_keys()
+        try:self.apply_profile(json.loads(CONFIG.read_text()))
+        except (OSError,ValueError,KeyError,TypeError):pass
+        self.sync_ui();self.show_page("Iluminación");self.set_brush(self.brush.get());self.set_brush2(self.brush2.get())
+
+    def init_state(self):
+        self.mapping=DEFAULT_MAP.copy();self.palette=[hexcolor(hsv(i/61,.8,.8)) for i in range(61)]
+        self.selected={0};self.focus=0;self.hover=None;self.drag=None;self.drag_seen=set()
+        self.undo_stack=[];self.redo_stack=[];self.recent=[]
+        self.rects=[];self.poly=[];self.txt=[];self.idx=[];self.unit=50;self.page="Iluminación"
+        self.brightness=tk.IntVar(value=60);self.brush=tk.StringVar(value=ACCENT);self.brush2=tk.StringVar(value="#2a6cff")
+        self.tool=tk.StringVar(value="brush");self.live=tk.BooleanVar(value=True)
+        self.hexvar=tk.StringVar();self.H=tk.IntVar();self.S=tk.IntVar();self.V=tk.IntVar();self._lock=False
+        self.grad_name=tk.StringVar(value="Arcoíris");self.grad_dir=tk.StringVar(value="Horizontal")
+        self.raw=tk.IntVar(value=self.mapping[0]);self.show_idx=tk.BooleanVar(value=False)
+        self.sel_text=tk.StringVar();self.status=tk.StringVar(value="Modo demostración" if self.demo else "Listo para conectar")
+        self.mode=tk.StringVar(value="Editor");self.pill=tk.StringVar(value="○  Sin conexión")
+        self.style_name=tk.StringVar(value="Espectro");self.style_info=tk.StringVar()
+        self.fps=tk.StringVar(value="30");self.sens=tk.IntVar(value=100);self.speed=tk.IntVar(value=100)
+        self.auto_cycle=tk.BooleanVar(value=False);self.cycle_secs=tk.IntVar(value=30);self.audio_colors=list(AUDIO_DEFAULTS)
+        self.audio_btns=[];self.recent_sw=[];self.audio=None;self.live_preview=None;self.last_sent=None
+        self.future=None;self.pending=False;self.audio_epoch=0;self.next_frame=0.0;self.next_preview=0.0
+        self.audio_count=0;self.audio_started=time.monotonic();self.next_cycle=0.0;self.save_job=None;self.live_job=None
+        self.tool.trace_add("write",lambda *a:self.update_cursor())
+        self.show_idx.trace_add("write",lambda *a:self.refresh_idx())
+
+    def init_styles(self):
+        s=ttk.Style(self.root);s.theme_use("clam")
+        s.configure("TCombobox",fieldbackground=CARD2,background=CARD2,foreground=FG,arrowcolor=FG,bordercolor=LINE,lightcolor=CARD2,darkcolor=CARD2,
+            selectbackground=CARD2,selectforeground=FG,padding=4)
+        s.map("TCombobox",fieldbackground=[("readonly",CARD2)],foreground=[("readonly",FG)],selectbackground=[("readonly",CARD2)],
+            selectforeground=[("readonly",FG)],arrowcolor=[("active",ACCENT2)])
+        s.configure("Fury.Treeview",background=CARD2,fieldbackground=CARD2,foreground=FG,rowheight=24,borderwidth=0,relief="flat")
+        s.map("Fury.Treeview",background=[("selected",ACCENT)],foreground=[("selected",contrast_text(ACCENT))])
+        s.layout("Fury.Treeview",[("Treeview.treearea",{"sticky":"nswe"})])
+        s.configure("Vertical.TScrollbar",background=CARD2,troughcolor=CARD,bordercolor=CARD,arrowcolor=FG,lightcolor=CARD2,darkcolor=CARD2)
+
+    def build_menu(self):
+        r=self.root;kw=dict(tearoff=0,bg=PANEL,fg=FG,activebackground=ACCENT,activeforeground=contrast_text(ACCENT),bd=0)
+        bar=tk.Menu(r,**kw);r.config(menu=bar)
+        m=tk.Menu(bar,**kw);bar.add_cascade(label="Archivo",menu=m)
+        m.add_command(label="Exportar perfil…",command=self.export);m.add_command(label="Cargar perfil…",command=self.load)
+        m.add_separator();m.add_command(label="Salir",command=self.close)
+        m=tk.Menu(bar,**kw);bar.add_cascade(label="Edición",menu=m)
+        m.add_command(label="Deshacer  (Ctrl+Z)",command=self.undo);m.add_command(label="Rehacer  (Ctrl+Y)",command=self.redo)
+        m.add_separator();m.add_command(label="Seleccionar todo  (Ctrl+A)",command=self.select_all)
+        m=tk.Menu(bar,**kw);bar.add_cascade(label="Teclado",menu=m)
+        m.add_command(label="Conectar",command=self.connect);m.add_command(label="Aplicar al teclado  (Ctrl+Enter)",command=self.apply)
+        m.add_command(label="Restaurar modo nativo",command=self.original);m.add_separator()
+        m.add_command(label="Restablecer mapa de LEDs",command=self.resetmap)
+        m=tk.Menu(bar,**kw);bar.add_cascade(label="Tema",menu=m)
+        m.add_command(label="Elegir tema…",command=self.theme_picker);m.add_separator()
+        for name in THEMES:m.add_command(label=name+("  ✓" if name==self.theme_name else ""),command=lambda n=name:self.confirm_theme(n))
+        m=tk.Menu(bar,**kw);bar.add_cascade(label="Ayuda",menu=m)
+        m.add_command(label="Atajos de teclado",command=self.show_help)
+
+    def build_header(self):
+        h=tk.Frame(self.root,bg=PANEL);h.pack(fill="x")
+        left=tk.Frame(h,bg=PANEL);left.pack(side="left",padx=(18,0),pady=5)
+        # Use the supplied transparent wordmark, preserving its source PNG verbatim.
+        self.logo_image=None
+        try:
+            path=Path(__file__).resolve().parent/"assets"/"logo.png"
+            if path.is_file():
+                self.logo_original=tk.PhotoImage(file=str(path))
+                w,h0=self.logo_original.width(),self.logo_original.height()
+                # Measured transparent margins in the supplied 1282x499 image.
+                bounds=(38,166,1215,465) if (w,h0)==(1282,499) else (0,0,w,h0)
+                bw,bh=bounds[2]-bounds[0],bounds[3]-bounds[1]
+                factor=max(1,math.ceil(max(bw/173,bh/44)))
+                self.logo_image=tk.PhotoImage()
+                self.logo_image.tk.call(self.logo_image,"copy",self.logo_original,"-from",*bounds,"-subsample",factor,factor)
+                factor_icon=max(1,math.ceil(max(bw,bh)/60))
+                small=tk.PhotoImage()
+                small.tk.call(small,"copy",self.logo_original,"-from",*bounds,"-subsample",factor_icon,factor_icon)
+                self.logo_icon=tk.PhotoImage(width=64,height=64)
+                self.logo_icon.tk.call(self.logo_icon,"copy",small,"-to",(64-small.width())//2,(64-small.height())//2)
+                self.root.iconphoto(True,self.logo_icon)
+        except (tk.TclError,OSError):pass
+        if self.logo_image is not None:
+            logo=tk.Canvas(left,width=180,height=48,bg="#e1e3e8",highlightthickness=0)
+            logo.pack(anchor="w");logo.create_image(90,24,image=self.logo_image)
+            label(left,"TS61 · STUDIO",8,MUTED,True,bg=PANEL).pack(anchor="center",pady=(1,0))
+        else:
+            logo=tk.Canvas(left,width=42,height=42,bg=PANEL,highlightthickness=0);logo.pack(side="left")
+            logo.create_polygon(21,3,38,12,21,21,4,12,fill=ACCENT2,outline="")
+            logo.create_polygon(4,12,21,21,21,40,4,31,fill=shade(ACCENT,.8),outline="")
+            logo.create_polygon(38,12,21,21,21,40,38,31,fill=shade(ACCENT,.5),outline="")
+            word=tk.Frame(left,bg=PANEL);word.pack(side="left",padx=10)
+            label(word,"FURYRGB",19,FG,True,bg=PANEL).pack(anchor="w")
+            label(word,"TS61 · STUDIO",8,MUTED,bg=PANEL).pack(anchor="w")
+        nav=tk.Frame(h,bg=PANEL);nav.pack(side="left",padx=10);self.nav={}
+        for name in self.PAGES:
+            f=tk.Frame(nav,bg=PANEL,cursor="hand2");f.pack(side="left",padx=2)
+            t=tk.Label(f,text=name.upper(),bg=PANEL,fg=MUTED,font=("TkDefaultFont",9,"bold"),padx=9,pady=11);t.pack()
+            u=tk.Frame(f,bg=PANEL,height=3);u.pack(fill="x")
+            for w in (f,t):w.bind("<Button-1>",lambda e,n=name:self.show_page(n))
+            self.nav[name]=(t,u)
+        right=tk.Frame(h,bg=PANEL);right.pack(side="right",padx=10)
+        button(right,"Conectar",self.connect,"accent",pady=6,padx=9).pack(side="right",padx=(6,0))
+        button(right,"Tema",self.theme_picker,pady=6,padx=9).pack(side="right",padx=(6,0))
+        self.pill_lbl=tk.Label(right,textvariable=self.pill,bg=CARD,fg=MUTED,font=("TkDefaultFont",9,"bold"),padx=7,pady=6);self.pill_lbl.pack(side="right")
+        tk.Label(right,textvariable=self.mode,bg=CARD2,fg=ACCENT2,font=("TkDefaultFont",9,"bold"),padx=6,pady=6,width=7).pack(side="right",padx=(0,5))
+        tk.Frame(self.root,bg=ACCENT,height=2).pack(fill="x")
+
+    def build_statusbar(self):
+        s=tk.Frame(self.root,bg=PANEL);s.pack(fill="x",side="bottom")
+        tk.Frame(s,bg=LINE,height=1).pack(fill="x")
+        row=tk.Frame(s,bg=PANEL);row.pack(fill="x",padx=16,pady=5)
+        label(row,var=self.status,size=10,fg=ACCENT2,bg=PANEL).pack(side="left")
+        button(row,"APLICAR AL TECLADO",self.apply,"accent",pady=5).pack(side="right")
+        button(row,"Modo nativo",self.original,"normal",pady=5).pack(side="right",padx=8)
+        check(row,"Aplicar en vivo",self.live,bg=PANEL).pack(side="right",padx=8)
+
+    def build_body(self):
+        body=tk.Frame(self.root,bg=BG);body.pack(fill="both",expand=True,padx=16,pady=(10,10))
+        body.columnconfigure(0,weight=1);body.rowconfigure(0,weight=1,minsize=190)
+        outer,kb,head=card(body,"Teclado");outer.grid(row=0,column=0,sticky="nsew")
+        label(head,var=self.sel_text,size=9,fg=MUTED,bg=CARD).pack(side="left",padx=16)
+        bf=tk.Frame(head,bg=CARD,width=260,height=44);bf.pack(side="right");bf.pack_propagate(False)
+        slider(bf,"Brillo",self.brightness,0,100,self.changed,"{} %").pack(fill="both")
+        check(head,"Mostrar índices",self.show_idx).pack(side="right",padx=14)
+        self.cv=tk.Canvas(kb,bg=CANVAS_BG,highlightthickness=0);self.cv.pack(fill="both",expand=True,pady=(4,0))
+        cv=self.cv
+        cv.bind("<Configure>",self.layout_keys);cv.bind("<Button-1>",self.on_press);cv.bind("<B1-Motion>",self.on_drag)
+        cv.bind("<ButtonRelease-1>",self.on_release);cv.bind("<Button-3>",self.on_pick);cv.bind("<Motion>",self.on_motion);cv.bind("<Leave>",self.on_leave)
+        stage=tk.Frame(body,bg=BG,height=300);stage.grid(row=1,column=0,sticky="ew",pady=(10,0));stage.pack_propagate(False)
+        self.pages={name:tk.Frame(stage,bg=BG) for name in self.PAGES}
+        self.page_paint(self.pages["Iluminación"]);self.page_music(self.pages["Música"])
+        self.page_native(self.pages["Efectos nativos"]);self.page_calib(self.pages["Calibración"])
+        self.update_cursor()
+        for n in self.PAGES:self.pages[n].pack(fill="both",expand=True)   # medir lo que necesita cada pestaña
+        self.root.update_idletasks()
+        stage.configure(height=max(f.winfo_reqheight() for f in self.pages.values())+2)
+        for f in self.pages.values():f.pack_forget()
+
+    def combo(self,p,var,values,**kw):
+        cb=ttk.Combobox(p,textvariable=var,values=values,state="readonly",**kw)
+        cb.bind("<<ComboboxSelected>>",lambda e:self.cv.focus_set(),add="+");return cb
+
+    # ── Página: Iluminación ──
+    def page_paint(self,page):
+        for c,w in enumerate((3,5,4,4)):page.columnconfigure(c,weight=w,uniform="p")
+        page.rowconfigure(0,weight=1)
+        o,box,_=card(page,"Herramientas");o.grid(row=0,column=0,sticky="nsew",padx=(0,8))
+        for key,name,hot in self.TOOLS:toggle(box,f"{name}   ({hot})",self.tool,key).pack(fill="x",pady=2)
+        r=tk.Frame(box,bg=CARD);r.pack(fill="x",pady=(8,0))
+        button(r,"↶ Deshacer",self.undo,size=9,padx=6).pack(side="left",expand=True,fill="x",padx=(0,3))
+        button(r,"↷ Rehacer",self.redo,size=9,padx=6).pack(side="left",expand=True,fill="x",padx=(3,0))
+        # Color
+        o,box,_=card(page,"Color");o.grid(row=0,column=1,sticky="nsew",padx=4)
+        top=tk.Frame(box,bg=CARD);top.pack(fill="x")
+        self.sw=tk.Frame(top,bg=self.brush.get(),width=70,height=62,cursor="hand2",highlightbackground=LINE,highlightthickness=1)
+        self.sw.pack(side="left");self.sw.pack_propagate(False);self.sw.bind("<Button-1>",lambda e:self.choose_brush())
+        side=tk.Frame(top,bg=CARD);side.pack(side="left",fill="both",expand=True,padx=(12,0))
+        ent=tk.Entry(side,textvariable=self.hexvar,width=9,bg=CARD2,fg=FG,insertbackground=FG,relief="flat",highlightthickness=1,
+            highlightbackground=LINE,highlightcolor=ACCENT,font=("TkFixedFont",11));ent.pack(anchor="w",ipady=4)
+        ent.bind("<Return>",self.hex_entered);ent.bind("<FocusOut>",self.hex_entered)
+        br=tk.Frame(side,bg=CARD);br.pack(anchor="w",pady=(8,0))
+        label(br,"Color B",9,MUTED,bg=CARD).pack(side="left")
+        self.sw2=tk.Frame(br,bg=self.brush2.get(),width=34,height=20,cursor="hand2",highlightbackground=LINE,highlightthickness=1)
+        self.sw2.pack(side="left",padx=8);self.sw2.pack_propagate(False);self.sw2.bind("<Button-1>",lambda e:self.choose_brush2())
+        label(br,"(degradado / ajedrez)",8,MUTED,bg=CARD).pack(side="left")
+        for name,var,hi in (("Tono",self.H,360),("Saturación",self.S,100),("Valor",self.V,100)):
+            slider(box,name,var,0,hi,self.on_hsv).pack(fill="x",pady=(2,0))
+        r1=tk.Frame(box,bg=CARD);r1.pack(fill="x",pady=(6,0));label(r1,"Recientes",8,MUTED,bg=CARD,width=9,anchor="w").pack(side="left")
+        for n in range(10):
+            f=tk.Frame(r1,bg=CARD2,width=18,height=18,cursor="hand2",highlightbackground=LINE,highlightthickness=1);f.pack(side="left",padx=1);f.pack_propagate(False)
+            f.bind("<Button-1>",lambda e,n=n:self.use_recent(n));f.bind("<Button-3>",lambda e,n=n:self.use_recent(n,True));self.recent_sw.append(f)
+        r2=tk.Frame(box,bg=CARD);r2.pack(fill="x",pady=(4,0));label(r2,"Paleta",8,MUTED,bg=CARD,width=9,anchor="w").pack(side="left")
+        for c in self.SWATCHES:
+            f=tk.Frame(r2,bg=c,width=14,height=18,cursor="hand2",highlightbackground=LINE,highlightthickness=1);f.pack(side="left",padx=1);f.pack_propagate(False)
+            f.bind("<Button-1>",lambda e,c=c:self.set_brush(c));f.bind("<Button-3>",lambda e,c=c:self.set_brush2(c))
+        # Selección
+        o,box,_=card(page,"Selección");o.grid(row=0,column=2,sticky="nsew",padx=4)
+        g=tk.Frame(box,bg=CARD);g.pack(fill="x");g.columnconfigure((0,1),weight=1,uniform="s")
+        items=(("Todas",self.select_all),("Ninguna",self.clear_sel),("Invertir",self.invert_sel),("Fila",self.sel_row),("Columna",self.sel_col),
+            ("Letras",lambda:self.sel_where(lambda i,r,c,k:len(k)==1 and k.isalpha())),
+            ("Números",lambda:self.sel_where(lambda i,r,c,k:len(k)==1 and k.isdigit())),
+            ("Modificadores",lambda:self.sel_where(lambda i,r,c,k:k in self.MODS)),
+            ("WASD",lambda:self.sel_where(lambda i,r,c,k:k in ("W","A","S","D"))))
+        for n,(t,cmd) in enumerate(items):button(g,t,cmd,size=9,padx=6,pady=4).grid(row=n//2,column=n%2,sticky="ew",padx=2,pady=2)
+        button(box,"Pintar selección",self.paint_selection,"accent").pack(fill="x",pady=(8,0))
+        label(box,"Ctrl o Shift suma teclas · arrastra con Selección para marcar varias",8,MUTED,bg=CARD,wraplength=250,justify="left").pack(anchor="w",pady=(6,0))
+        # Patrones
+        o,box,_=card(page,"Patrones y degradados");o.grid(row=0,column=3,sticky="nsew",padx=(4,0))
+        label(box,"Degradado",9,MUTED,bg=CARD).pack(anchor="w")
+        r=tk.Frame(box,bg=CARD);r.pack(fill="x",pady=(2,4));r.columnconfigure((0,1),weight=1,uniform="g")
+        self.combo(r,self.grad_name,list(GRADIENTS)+["Color A → B"],width=10).grid(row=0,column=0,sticky="ew",padx=(0,3))
+        self.combo(r,self.grad_dir,("Horizontal","Vertical","Diagonal","Radial"),width=10).grid(row=0,column=1,sticky="ew",padx=(3,0))
+        button(box,"Aplicar degradado",self.do_gradient).pack(fill="x")
+        label(box,"Patrones",9,MUTED,bg=CARD).pack(anchor="w",pady=(10,2))
+        g=tk.Frame(box,bg=CARD);g.pack(fill="x");g.columnconfigure((0,1),weight=1,uniform="q")
+        for n,(t,k) in enumerate((("Ajedrez A/B","chess"),("Uniforme","solid"),("Aleatorio","random"),("Apagar","off"))):
+            button(g,t,lambda k=k:self.preset(k),size=9,padx=6,pady=5).grid(row=n//2,column=n%2,sticky="ew",padx=2,pady=2)
+        label(box,"Con 2 o más teclas marcadas solo se cambian esas; si no, todo el teclado.",8,MUTED,bg=CARD,wraplength=250,justify="left").pack(anchor="w",pady=(8,0))
+
+    # ── Página: Música ──
+    def page_music(self,page):
+        for c in range(3):page.columnconfigure(c,weight=1,uniform="m")
+        page.rowconfigure(0,weight=1)
+        o,box,_=card(page,"Efectos");o.grid(row=0,column=0,sticky="nsew",padx=(0,8))
+        tf=tk.Frame(box,bg=CARD);tf.pack(fill="both",expand=True)
+        self.tree=ttk.Treeview(tf,show="tree",selectmode="browse",style="Fury.Treeview",height=7)
+        sb=ttk.Scrollbar(tf,orient="vertical",command=self.tree.yview);self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right",fill="y");self.tree.pack(side="left",fill="both",expand=True)
+        for cat in CATEGORIES:
+            names=[n for n,(c,f) in STYLES.items() if c==cat]
+            self.tree.insert("","end",iid="cat:"+cat,text=f"{cat}   ({len(names)})",open=False)
+            for n in names:self.tree.insert("cat:"+cat,"end",iid="st:"+n,text=n)
+        self.tree.bind("<<TreeviewSelect>>",self.on_tree);self.tree.bind("<Double-1>",self.on_tree_double)
+        label(box,var=self.style_info,size=9,fg=MUTED,bg=CARD).pack(anchor="w",pady=(6,0))
+        o,box,_=card(page,"Reproducción");o.grid(row=0,column=1,sticky="nsew",padx=4)
+        r=tk.Frame(box,bg=CARD);r.pack(fill="x")
+        button(r,"▶  Iniciar",self.start_audio,"accent").pack(side="left",expand=True,fill="x",padx=(0,4))
+        button(r,"■  Detener",lambda:self.stop_audio(True)).pack(side="left",expand=True,fill="x",padx=(4,0))
+        fr=tk.Frame(box,bg=CARD);fr.pack(fill="x",pady=(8,0));label(fr,"FPS máximos",9,MUTED,bg=CARD).pack(side="left")
+        cb=self.combo(fr,self.fps,FPS_OPTIONS,width=5);cb.pack(side="left",padx=8);cb.bind("<<ComboboxSelected>>",self.fps_changed,add="+")
+        slider(box,"Sensibilidad",self.sens,25,300,self.request_save,"{} %").pack(fill="x",pady=(8,0))
+        slider(box,"Velocidad",self.speed,25,200,self.request_save,"{} %").pack(fill="x")
+        check(box,"Cambiar de efecto automáticamente",self.auto_cycle,self.request_save).pack(anchor="w",pady=(6,0))
+        slider(box,"Cambiar cada",self.cycle_secs,5,120,self.request_save,"{} s").pack(fill="x")
+        o,box,_=card(page,"Colores del audio");o.grid(row=0,column=2,sticky="nsew",padx=(4,0))
+        g=tk.Frame(box,bg=CARD);g.pack(fill="x");g.columnconfigure((0,1),weight=1,uniform="c")
+        for n,name in enumerate(("Graves","Medios","Agudos","Pulso")):
+            b=tk.Button(g,text=name,command=lambda n=n:self.choose_audio_color(n),relief="flat",bd=0,pady=10,cursor="hand2",highlightthickness=0,font=("TkDefaultFont",10,"bold"))
+            b.grid(row=n//2,column=n%2,sticky="ew",padx=2,pady=2);self.audio_btns.append(b)
+        label(box,"Paletas",9,MUTED,bg=CARD).pack(anchor="w",pady=(10,2))
+        g=tk.Frame(box,bg=CARD);g.pack(fill="x");g.columnconfigure((0,1,2),weight=1,uniform="p")
+        for n,name in enumerate(AUDIO_PALETTES):
+            button(g,name,lambda name=name:self.set_audio_palette(name),size=9,padx=4,pady=5).grid(row=n//3,column=n%3,sticky="ew",padx=2,pady=2)
+
+    # ── Página: Efectos nativos ──
+    def page_native(self,page):
+        o,box,_=card(page,"Efectos integrados del teclado");o.pack(fill="both",expand=True)
+        label(box,"Son efectos del propio teclado. Elegir uno sale del modo personalizado de la app.",9,MUTED,bg=CARD).pack(anchor="w",pady=(0,8))
+        g=tk.Frame(box,bg=CARD);g.pack(fill="both",expand=True)
+        for n in range(20):
+            g.columnconfigure(n%5,weight=1,uniform="n");g.rowconfigure(n//5,weight=1)
+            button(g,f"Efecto {n+1:02d}",lambda n=n+1:self.native_apply(n),size=11,pady=6).grid(row=n//5,column=n%5,sticky="nsew",padx=3,pady=3)
+
+    # ── Página: Calibración ──
+    def page_calib(self,page):
+        page.columnconfigure(0,weight=3,uniform="k");page.columnconfigure(1,weight=2,uniform="k");page.rowconfigure(0,weight=1)
+        o,box,_=card(page,"Calibrar orden físico");o.grid(row=0,column=0,sticky="nsew",padx=(0,8))
+        label(box,var=self.sel_text,size=11,bold=True,bg=CARD).pack(anchor="w")
+        r=tk.Frame(box,bg=CARD);r.pack(fill="x",pady=(12,6))
+        label(r,"Índice LED",9,MUTED,bg=CARD).pack(side="left")
+        button(r,"◀",lambda:self.step_index(-1),size=9,padx=8,pady=4).pack(side="left",padx=(10,2))
+        tk.Spinbox(r,from_=0,to=115,textvariable=self.raw,width=5,bg=CARD2,fg=FG,buttonbackground=CARD2,insertbackground=FG,relief="flat",
+            highlightthickness=1,highlightbackground=LINE).pack(side="left",ipady=3)
+        button(r,"▶",lambda:self.step_index(1),size=9,padx=8,pady=4).pack(side="left",padx=(2,12))
+        button(r,"Probar índice",self.probe).pack(side="left",padx=3)
+        button(r,"Asignar a tecla",self.assign,"accent").pack(side="left",padx=3)
+        r=tk.Frame(box,bg=CARD);r.pack(fill="x",pady=6)
+        button(r,"◀ Tecla anterior",lambda:self.step_key(-1),size=9).pack(side="left",padx=(0,4))
+        button(r,"Tecla siguiente ▶",lambda:self.step_key(1),size=9).pack(side="left")
+        button(r,"Restablecer mapa",self.resetmap,size=9).pack(side="right")
+        label(box,"El mapa inicial es de referencia: confirma cada tecla con la prueba.",8,MUTED,bg=CARD).pack(anchor="w",pady=(6,0))
+        o,box,_=card(page,"Cómo calibrar");o.grid(row=0,column=1,sticky="nsew",padx=(8,0))
+        txt=("1. Marca una tecla en el teclado de arriba.\n2. Pulsa «Probar índice»: se enciende un LED tenue.\n"
+             "3. Si no es la tecla correcta, cambia el índice con ◀ ▶ hasta acertar.\n4. Pulsa «Asignar a tecla» y repite con las demás.\n\n"
+             "Los cambios se guardan solos en tu perfil.")
+        label(box,txt,9,FG,bg=CARD,justify="left",wraplength=300).pack(anchor="w")
+
+    # ───────────────────────────── navegación ─────────────────────────────
+    def show_page(self,name):
+        self.page=name
+        for n,f in self.pages.items():f.pack_forget()
+        self.pages[name].pack(fill="both",expand=True)
+        for n,(t,u) in self.nav.items():
+            t.configure(fg=FG if n==name else MUTED);u.configure(bg=ACCENT if n==name else PANEL)
+        self.refresh_idx();self.update_cursor()
+
+    def update_cursor(self):
+        tool="select" if self.page=="Calibración" else self.tool.get()
+        try:self.cv.configure(cursor=self.CURSORS.get(tool,"arrow"))
+        except tk.TclError:pass
+
+    def set_connected(self,ok):
+        self.pill.set("●  RFG61 conectado" if ok else "○  Sin conexión")
+        self.pill_lbl.configure(fg=OK if ok else MUTED)
+
+    def show_help(self):
+        messagebox.showinfo("Atajos","B Pincel · E Borrador · I Cuentagotas · G Relleno · S Selección · D Degradado\n\n"
+            "Clic derecho en una tecla: cuentagotas\nCtrl+Z / Ctrl+Y: deshacer / rehacer\nCtrl+A: seleccionar todo\n"
+            "Ctrl+Enter: aplicar al teclado\nEsc: quitar selección múltiple\n\nCon la herramienta Degradado arrastra sobre el teclado "
+            "para pintar de color A a color B en esa dirección.",parent=self.root)
+
+    def bind_keys(self):
+        r=self.root
+        r.bind("<Control-z>",lambda e:self.undo());r.bind("<Control-y>",lambda e:self.redo())
+        r.bind("<Control-a>",self.key_select_all);r.bind("<Control-Return>",lambda e:self.apply());r.bind("<Key>",self.on_key)
+
+    def typing(self):
+        try:return isinstance(self.root.focus_get(),(tk.Entry,tk.Spinbox,ttk.Combobox))
+        except KeyError:return False
+
+    def key_select_all(self,ev):
+        if self.typing():return
+        self.select_all();return "break"
+
+    def on_key(self,ev):
+        if self.typing() or ev.state&4:return
+        k=ev.keysym.lower();tools={"b":"brush","e":"erase","i":"pick","g":"fill","s":"select","d":"gradient"}
+        if k in tools:self.tool.set(tools[k])
+        elif k=="escape":self.selected={self.focus};self.refresh()
+
+    # ───────────────────────────── teclado (lienzo) ─────────────────────────────
+    def layout_keys(self,*_):
+        cv=self.cv;cv.delete("all")
+        W=max(cv.winfo_width(),60);H=max(cv.winfo_height(),60)
+        unit=max(10,min((W-56)/15,(H-44)/5));self.unit=unit
+        x0=(W-unit*15)/2;y0=(H-unit*5)/2;pad=max(8,unit*.22)
+        if IS_RETRO:
+            cv.create_rectangle(x0-pad+3,y0-pad+3,x0+unit*15+pad+3,y0+unit*5+pad+3,fill="#647582",outline="")
+            cv.create_rectangle(x0-pad,y0-pad,x0+unit*15+pad,y0+unit*5+pad,fill=BOARD_BG,outline=LINE,width=2)
+        else:
+            cv.create_polygon(rrect(x0-pad,y0-pad,x0+unit*15+pad,y0+unit*5+pad,pad*1.3),smooth=True,fill=BOARD_BG,outline=LINE,width=1)
+        self.rects=[];self.poly=[];self.txt=[];self.idx=[]
+        gap=max(2,unit*.04);rad=max(3,unit*.12)
+        for i,(r,c,k,w) in enumerate(KEYS):
+            x=x0+unit*sum(t[1] for t in ROWS[r][:c]);y=y0+unit*r
+            rc=(x+gap,y+gap,x+unit*w-gap,y+unit-gap);self.rects.append(rc)
+            if IS_RETRO:self.poly.append(cv.create_rectangle(*rc,fill=CARD,outline=LINE,width=2))
+            else:self.poly.append(cv.create_polygon(rrect(*rc,rad),smooth=True,fill=CARD,outline=LINE,width=1))
+            fs=max(7,round(unit*(.2 if len(k)<=1 else .14)))
+            self.txt.append(cv.create_text((rc[0]+rc[2])/2,(rc[1]+rc[3])/2-unit*.06,text=k,fill=FG,font=("TkDefaultFont",fs,"bold")))
+            self.idx.append(cv.create_text((rc[0]+rc[2])/2,rc[3]-unit*.14,text="",fill=MUTED,font=("TkDefaultFont",max(6,round(unit*.13)))))
+        self.refresh_idx();self.refresh()
+
+    def key_at(self,x,y):
+        for i,(a,b,c,d) in enumerate(self.rects):
+            if a<=x<=c and b<=y<=d:return i
+        return None
+
+    def style_key(self,i):
+        vals=self.live_preview or self.palette;b=self.brightness.get()/100
+        s=tuple(round(x*b) for x in color(vals[i]))
+        fill=hexcolor(tuple(min(255,round(24+x*.80)) for x in s))
+        edge=mix(fill,"#ffffff",.18) if max(s)>40 else LINE;width=1
+        if i in self.selected:edge="#75abff" if IS_LIGHT else ACCENT2;width=3
+        elif i==self.hover:edge=contrast_text(fill);width=2
+        fg=contrast_text(fill)
+        cv=self.cv;cv.itemconfigure(self.poly[i],fill=fill,outline=edge,width=width)
+        cv.itemconfigure(self.txt[i],fill=fg);cv.itemconfigure(self.idx[i],fill=mix(fg,fill,.4),text=str(self.mapping[i]))
+
+    def refresh(self):
+        if not self.poly:return
+        for i in range(61):self.style_key(i)
+        k=KEYS[self.focus];self.sel_text.set(f"{k[2]}  ·  índice {self.mapping[self.focus]}  ·  {len(self.selected)} seleccionada(s)")
+
+    def refresh_idx(self):
+        if not self.idx:return
+        state="normal" if (self.show_idx.get() or self.page=="Calibración") else "hidden"
+        for t in self.idx:self.cv.itemconfigure(t,state=state)
+
+    def set_focus(self,i):
+        self.focus=i;self.raw.set(self.mapping[i])
+
+    # ── ratón ──
+    def on_press(self,ev):
+        self.cv.focus_set()
+        i=self.key_at(ev.x,ev.y);add=bool(ev.state&0x0005)
+        tool="select" if (self.page=="Calibración" or self.mode.get()=="Música") else self.tool.get()
+        if i is not None:self.set_focus(i)
+        self.drag=None;self.drag_seen=set()
+        if tool in ("brush","erase"):
+            self.checkpoint();self.drag="paint"
+            if tool=="brush":self.remember(self.brush.get())
+            self.paint_key(i)
+        elif tool=="pick":
+            if i is not None:self.set_brush(self.palette[i])
+        elif tool=="fill":
+            self.checkpoint();self.fill_at(i);self.changed()
+        elif tool=="gradient":self.drag=("grad",ev.x,ev.y)
+        else:
+            base=set(self.selected) if add else set();self.drag=("select",ev.x,ev.y,base)
+            if i is not None:self.selected=(base^{i}) if add else {i}
+            elif not add:self.selected=set()
+            self.refresh()
+
+    def on_drag(self,ev):
+        d=self.drag
+        if d is None:return
+        if d=="paint":self.paint_key(self.key_at(ev.x,ev.y));return
+        self.cv.delete("ov")
+        if d[0]=="grad":
+            self.cv.create_line(d[1],d[2],ev.x,ev.y,fill=ACCENT2,width=3,arrow="last",tags="ov")
+        else:
+            x0,y0=d[1],d[2];self.cv.create_rectangle(x0,y0,ev.x,ev.y,outline=ACCENT2,dash=(4,3),tags="ov")
+            if abs(ev.x-x0)>4 or abs(ev.y-y0)>4:
+                lx,hx=sorted((x0,ev.x));ly,hy=sorted((y0,ev.y))
+                hit={i for i,(a,b,c,e) in enumerate(self.rects) if a<=hx and c>=lx and b<=hy and e>=ly}
+                new=d[3]|hit
+                if new!=self.selected:self.selected=new;self.refresh()
+
+    def on_release(self,ev):
+        d=self.drag;self.drag=None;self.cv.delete("ov")
+        if d=="paint":
+            if self.undo_stack and self.undo_stack[-1]==self.palette:self.undo_stack.pop()
+            self.changed()
+        elif d and d[0]=="grad":self.drag_gradient(d[1],d[2],ev.x,ev.y)
+
+    def on_pick(self,ev):
+        i=self.key_at(ev.x,ev.y)
+        if i is not None:self.set_brush(self.palette[i])
+
+    def on_motion(self,ev):
+        i=self.key_at(ev.x,ev.y)
+        if i!=self.hover:
+            old,self.hover=self.hover,i
+            for j in (old,i):
+                if j is not None:self.style_key(j)
+
+    def on_leave(self,ev):
+        old,self.hover=self.hover,None
+        if old is not None:self.style_key(old)
+
+    # ───────────────────────────── pintura ─────────────────────────────
+    def checkpoint(self):
+        self.undo_stack.append(self.palette.copy());self.redo_stack.clear()
+        if len(self.undo_stack)>100:self.undo_stack.pop(0)
+
+    def undo(self):
+        if self.undo_stack:self.redo_stack.append(self.palette.copy());self.palette[:]=self.undo_stack.pop();self.changed()
+
+    def redo(self):
+        if self.redo_stack:self.undo_stack.append(self.palette.copy());self.palette[:]=self.redo_stack.pop();self.changed()
+
+    def changed(self):
+        self.refresh();self.request_save();self.request_live()
+
+    def request_live(self,delay=60):
+        """Envía al teclado mientras pintas (como máximo una vez cada `delay` ms)."""
+        if self.mode.get()=="Editor" and self.live.get() and self.live_job is None:
+            self.live_job=self.root.after(delay,self.apply_live)
+
+    def apply_live(self):
+        self.live_job=None
+        if self.mode.get()=="Editor" and self.live.get():self.apply(quiet=True)
+
+    def paint_key(self,i):
+        if i is None or i in self.drag_seen:return
+        self.drag_seen.add(i);new="#000000" if self.tool.get()=="erase" else self.brush.get()
+        if self.palette[i]!=new:
+            self.palette[i]=new;self.style_key(i);self.request_live()
+
+    def fill_at(self,i):
+        if i is None:return
+        if len(self.selected)>1 and i in self.selected:targets=self.selected
+        else:targets=[j for j in range(61) if self.palette[j]==self.palette[i]]
+        for j in targets:self.palette[j]=self.brush.get()
+
+    def targets(self):
+        return sorted(self.selected) if len(self.selected)>1 else list(range(61))
+
+    def set_colors(self,fn):
+        self.checkpoint()
+        for i in self.targets():self.palette[i]=fn(i)
+        self.changed()
+
+    def paint_selection(self):
+        self.checkpoint()
+        for i in self.selected:self.palette[i]=self.brush.get()
+        self.changed()
+
+    def do_gradient(self):
+        stops=GRADIENTS.get(self.grad_name.get()) or [self.brush.get(),self.brush2.get()];dirn=self.grad_dir.get()
+        def t(i):
+            x,y,d=GEO[i][2],GEO[i][3],GEO[i][5]
+            return {"Horizontal":x,"Vertical":y,"Diagonal":(x+y*.6)/1.6,"Radial":min(1,d)}[dirn]
+        self.set_colors(lambda i:gradient_at(stops,t(i)))
+
+    def drag_gradient(self,x0,y0,x1,y1):
+        dx,dy=x1-x0,y1-y0;L=dx*dx+dy*dy
+        if L<64:return
+        a,b=self.brush.get(),self.brush2.get()
+        def f(i):
+            rc=self.rects[i];cx=(rc[0]+rc[2])/2;cy=(rc[1]+rc[3])/2
+            return mix(a,b,cl(((cx-x0)*dx+(cy-y0)*dy)/L))
+        self.set_colors(f)
+
+    def preset(self,kind):
+        a,b=self.brush.get(),self.brush2.get()
+        fns={"chess":lambda i:a if (KEYS[i][0]+KEYS[i][1])%2==0 else b,"solid":lambda i:a,
+             "random":lambda i:hexcolor(hsv(random.random())),"off":lambda i:"#000000"}
+        self.set_colors(fns[kind])
+
+    # ── color del pincel ──
+    def hsv_of(self,c):
+        h,s,v=colorsys.rgb_to_hsv(*(x/255 for x in color(c)));return (round(h*360),round(s*100),round(v*100))
+
+    def set_brush(self,c):
+        self.brush.set(c);self.sw.configure(bg=c);self.hexvar.set(c)
+        self._lock=True
+        try:self.H.set(self.hsv_of(c)[0]);self.S.set(self.hsv_of(c)[1]);self.V.set(self.hsv_of(c)[2])
+        finally:self._lock=False
+
+    def set_brush2(self,c):
+        self.brush2.set(c);self.sw2.configure(bg=c)
+
+    def on_hsv(self):
+        new=(self.H.get(),self.S.get(),self.V.get())
+        if self._lock or new==self.hsv_of(self.brush.get()):return
+        c=hexcolor(hsv(new[0]/360,new[1]/100,new[2]/100));self.brush.set(c);self.sw.configure(bg=c);self.hexvar.set(c)
+
+    def hex_entered(self,*_):
+        s=self.hexvar.get().strip().lower()
+        if not s.startswith("#"):s="#"+s
+        try:color(s);self.set_brush(s)
+        except ValueError:self.hexvar.set(self.brush.get())
+
+    def choose_brush(self):
+        _,c=colorchooser.askcolor(self.brush.get(),parent=self.root)
+        if c:self.set_brush(c);self.remember(c)
+
+    def choose_brush2(self):
+        _,c=colorchooser.askcolor(self.brush2.get(),parent=self.root)
+        if c:self.set_brush2(c)
+
+    def remember(self,c):
+        if c in self.recent:self.recent.remove(c)
+        self.recent.insert(0,c);del self.recent[10:]
+        for n,f in enumerate(self.recent_sw):f.configure(bg=self.recent[n] if n<len(self.recent) else CARD2)
+
+    def use_recent(self,n,second=False):
+        if n<len(self.recent):(self.set_brush2 if second else self.set_brush)(self.recent[n])
+
+    # ── selección ──
+    def select_all(self):self.selected=set(range(61));self.refresh()
+    def clear_sel(self):self.selected=set();self.refresh()
+    def invert_sel(self):self.selected=set(range(61))-self.selected;self.refresh()
+    def sel_where(self,pred):
+        s={i for i,(r,c,k,w) in enumerate(KEYS) if pred(i,r,c,k)}
+        if s:self.selected=s;self.refresh()
+    def sel_row(self):
+        r0=KEYS[self.focus][0];self.sel_where(lambda i,r,c,k:r==r0)
+    def sel_col(self):
+        x0=GEO[self.focus][2];self.sel_where(lambda i,r,c,k:abs(GEO[i][2]-x0)<.05)
+
+    # ───────────────────────────── calibración ─────────────────────────────
+    def read_index(self):
+        try:n=int(self.raw.get());assert 0<=n<SLOTS;return n
+        except (ValueError,AssertionError,tk.TclError):self.status.set("Índice entre 0 y 115");return None
+
+    def assign(self):
+        n=self.read_index()
+        if n is None:return
+        old=self.mapping[self.focus]
+        if n in self.mapping:self.mapping[self.mapping.index(n)]=old
+        self.mapping[self.focus]=n;self.refresh();self.request_save();self.status.set("Índice asignado")
+
+    def probe(self):
+        n=self.read_index()
+        if n is None:return
+        self.stop_audio(False);self.last_sent=None
+        frame=bytearray(SLOTS*3);frame[n*3:n*3+3]=bytes([32,32,32]);frame=bytes(frame)
+        self.submit(lambda:self.worker_frame(frame,None,None),f"Probando índice {n}…")
+
+    def step_index(self,d):
+        n=self.read_index()
+        if n is None:return
+        self.raw.set((n+d)%SLOTS);self.probe()
+
+    def step_key(self,d):
+        i=(self.focus+d)%61;self.selected={i};self.set_focus(i);self.refresh()
+
+    def resetmap(self):
+        self.mapping[:]=DEFAULT_MAP;self.raw.set(self.mapping[self.focus]);self.refresh();self.request_save();self.status.set("Mapa de referencia restaurado")
+
+    # ───────────────────────────── hardware ─────────────────────────────
+    def submit(self,job,msg="Enviando…",quiet=False):
+        if self.future is not None:
+            if not quiet:self.status.set("Ocupado; espera un momento y vuelve a intentar.")
+            return False
+        if not quiet:self.status.set(msg)
+        self.future=self.executor.submit(job);return True
+
+    def worker_frame(self,frame,previous,epoch):
+        self.link.run(lambda k:k.send_frame(frame,previous))
+        return ("sent",frame,epoch)
+
+    def apply(self,quiet=False):
+        if self.mode.get()=="Música":self.stop_audio(False)
+        frame=frame_for(self.mapping,self.palette,self.brightness.get());prev=self.last_sent
+        if not self.submit(lambda:self.worker_frame(frame,prev,None),"Enviando iluminación…",quiet):self.pending=True
+        if not quiet:self.save()
+
+    def connect(self):
+        def work():
+            self.link.close();self.link.run(lambda k:k.custom(0))
+            return "Conectado · protocolo individual confirmado"
+        self.submit(work,"Buscando teclado…")
+
+    def original(self):
+        self.stop_audio(False);self.last_sent=None
+        def work():
+            self.link.run(lambda k:k.exit_custom());return "Modo nativo restaurado"
+        self.submit(work)
+
+    def native_apply(self,n):
+        self.stop_audio(False);self.last_sent=None
+        def work():
+            self.link.run(lambda k:(k.exit_custom(),k.native(3,n)));return f"Efecto nativo {n:02d}"
+        self.submit(work)
+
+    def poll_future(self):
+        f=self.future
+        if f is None or not f.done():return
+        self.future=None
+        try:msg=f.result()
+        except Exception as e:
+            self.last_sent=None;self.set_connected(False)
+            if self.mode.get()=="Música":self.stop_audio(False)
+            self.status.set("Error: "+str(e));return
+        self.set_connected(True)
+        if isinstance(msg,tuple):
+            _,frame,epoch=msg
+            if epoch is None:self.last_sent=frame;self.status.set("Iluminación aplicada")
+            elif epoch==self.audio_epoch:self.last_sent=frame;self.audio_count+=1
+        else:self.status.set(msg)
+
+    # ───────────────────────────── música ─────────────────────────────
+    def start_audio(self):
+        self.stop_audio(False)
+        try:
+            self.audio=None if self.demo else AudioMonitor()
+            src=self.audio.start() if self.audio else "Simulación"
+        except Exception as e:
+            self.audio=None;self.status.set(str(e));return
+        now=time.monotonic();self.next_frame=0.0;self.audio_count=0;self.audio_started=now;self.next_cycle=now+self.cycle_secs.get()
+        self.mode.set("Música");self.status.set("Audio: "+src)
+
+    def stop_audio(self,restore=False):
+        self.audio_epoch+=1;self.last_sent=None
+        if self.audio:self.audio.stop();self.audio=None
+        self.mode.set("Editor");self.live_preview=None
+        if restore:self.apply()
+        self.refresh()
+
+    def audio_frame(self,levels):
+        return audio_palette(tuple(min(1,v*self.sens.get()/100) for v in levels),self.style_name.get(),self.audio_colors,time.monotonic()*self.speed.get()/100)
+
+    def audio_step(self,now):
+        if now-self.audio_started>=1:
+            self.status.set(f"Música activa · {self.audio_count/(now-self.audio_started):.0f}/{self.fps.get()} FPS enviados")
+            self.audio_count=0;self.audio_started=now
+        if self.auto_cycle.get() and now>=self.next_cycle:
+            names=list(STYLES);self.set_style(names[(names.index(self.style_name.get())+1)%len(names)]);self.next_cycle=now+max(5,self.cycle_secs.get())
+        if now>=self.next_frame and self.future is None:
+            self.next_frame=now+1/int(self.fps.get())
+            if self.audio and self.audio.error:
+                err=self.audio.error;self.stop_audio(False);self.status.set(err);return
+            levels=self.audio.levels if self.audio else tuple((math.sin(now*(2+i))+1)/2 for i in range(3))
+            self.live_preview=self.audio_frame(levels)
+            f=frame_for(self.mapping,self.live_preview,self.brightness.get())
+            if f!=self.last_sent:
+                self.submit(lambda f=f,p=self.last_sent,e=self.audio_epoch:self.worker_frame(f,p,e),quiet=True)
+        if now>=self.next_preview:
+            self.next_preview=now+1/30;self.refresh()
+
+    def tick(self):
+        now=time.monotonic();self.poll_future()
+        if self.pending and self.future is None:
+            self.pending=False;self.apply(quiet=True)
+        if self.mode.get()=="Música":self.audio_step(now)
+        self.root.after(2,self.tick)
+
+    def fps_changed(self,*_):
+        self.next_frame=0.0;self.request_save()
+
+    def update_style_info(self):
+        n=self.style_name.get();self.style_info.set(f"{n}  ·  {STYLES[n][0]}" if n in STYLES else "")
+
+    def set_style(self,name):
+        if name not in STYLES:return
+        self.style_name.set(name);self.update_style_info()
+        iid="st:"+name
+        if self.tree.exists(iid):
+            self.tree.selection_set(iid);self.tree.see(iid)
+
+    def on_tree(self,ev=None):
+        sel=self.tree.selection()
+        if not sel:return
+        iid=sel[0]
+        if iid.startswith("st:"):
+            self.style_name.set(iid[3:]);self.update_style_info();self.request_save()
+        else:self.tree.item(iid,open=not self.tree.item(iid,"open"))
+
+    def on_tree_double(self,ev=None):
+        sel=self.tree.selection()
+        if sel and sel[0].startswith("st:") and self.mode.get()!="Música":self.start_audio()
+
+    def paint_audio_buttons(self):
+        for b,c in zip(self.audio_btns,self.audio_colors):
+            fg="#ffffff" if lum(color(c))<150 else "#111111";b.configure(bg=c,fg=fg,activebackground=c,activeforeground=fg)
+
+    def choose_audio_color(self,n):
+        _,c=colorchooser.askcolor(self.audio_colors[n],parent=self.root)
+        if c:self.audio_colors[n]=c;self.paint_audio_buttons();self.request_save()
+
+    def set_audio_palette(self,name):
+        self.audio_colors[:]=AUDIO_PALETTES[name];self.paint_audio_buttons();self.request_save()
+
+    # ───────────────────────────── perfil ─────────────────────────────
+    def profile(self):
+        return {"version":1,"map":self.mapping,"colors":self.palette,"brightness":self.brightness.get(),"audio_fps":int(self.fps.get()),
+            "audio_colors":self.audio_colors.copy(),"audio_style":self.style_name.get(),"sensitivity":self.sens.get(),"speed":self.speed.get(),
+            "auto_cycle":self.auto_cycle.get(),"cycle_secs":self.cycle_secs.get(),"theme":self.theme_name,"theme_revision":THEME_REVISION}
+
+    def apply_profile(self,obj):
+        m,p,b=obj["map"],obj["colors"],obj["brightness"]
+        if not isinstance(p,list) or len(p)!=61 or not isinstance(b,int) or not 0<=b<=100:raise ValueError("Perfil inválido")
+        fps=obj.get("audio_fps",30);ac=obj.get("audio_colors",list(AUDIO_DEFAULTS));ast=obj.get("audio_style","Espectro")
+        sens=obj.get("sensitivity",100);spd=obj.get("speed",100);cyc=obj.get("cycle_secs",30);auto=obj.get("auto_cycle",False)
+        if fps not in FPS_OPTIONS or not isinstance(ac,list) or len(ac)!=4 or ast not in STYLES:raise ValueError("Ajustes de audio inválidos")
+        if not (isinstance(sens,int) and 25<=sens<=300 and isinstance(spd,int) and 25<=spd<=200 and isinstance(cyc,int) and 5<=cyc<=120 and isinstance(auto,bool)):
+            raise ValueError("Ajustes de audio inválidos")
+        for c in ac:color(c)
+        frame_for(m,p,b)
+        self.fps.set(str(fps));self.audio_colors[:]=ac;self.style_name.set(ast);self.sens.set(sens);self.speed.set(spd)
+        self.cycle_secs.set(cyc);self.auto_cycle.set(auto);self.mapping=m.copy();self.palette=p.copy();self.brightness.set(b)
+        self.raw.set(self.mapping[self.focus])
+
+    def sync_ui(self):
+        self.paint_audio_buttons();self.set_style(self.style_name.get());self.update_style_info();self.refresh()
+
+    def request_save(self):
+        if self.save_job:self.root.after_cancel(self.save_job)
+        self.save_job=self.root.after(500,self.save)
+
+    def save(self):
+        self.save_job=None
+        try:
+            CONFIG.parent.mkdir(parents=True,exist_ok=True)
+            tmp=CONFIG.with_suffix(".tmp");tmp.write_text(json.dumps(self.profile(),indent=2));tmp.replace(CONFIG)
+        except OSError as e:self.status.set(str(e))
+
+    def export(self):
+        path=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[("Perfil JSON","*.json")])
+        if path:
+            try:Path(path).write_text(json.dumps(self.profile(),indent=2));self.status.set("Perfil exportado")
+            except OSError as e:self.status.set(str(e))
+
+    def load(self):
+        path=filedialog.askopenfilename(filetypes=[("Perfil JSON","*.json")])
+        if path:
+            try:self.apply_profile(json.loads(Path(path).read_text()));self.sync_ui();self.changed();self.status.set("Perfil cargado")
+            except (OSError,ValueError,KeyError,TypeError) as e:self.status.set("Perfil inválido: "+str(e))
+
+    def theme_picker(self):
+        existing=getattr(self,"theme_dialog",None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift();return
+        win=self.theme_dialog=tk.Toplevel(self.root)
+        win.title("FuryRGB TS61 · Apariencia");win.configure(bg=BG);win.transient(self.root)
+        win.resizable(False,False)
+        content=tk.Frame(win,bg=BG,padx=18,pady=14);content.pack(fill="both",expand=True)
+        label(content,"Elige tu tema",18,FG,True,bg=BG).pack(anchor="w")
+        label(content,"La apariencia no cambia los colores físicos del teclado.",10,MUTED,bg=BG).pack(anchor="w",pady=(2,12))
+        grid=tk.Frame(content,bg=BG);grid.pack(fill="both",expand=True)
+        chosen=tk.StringVar(value=self.theme_name);cards={}
+        footer=tk.Frame(content,bg=BG);footer.pack(fill="x",pady=(12,0))
+        current=tk.StringVar()
+        label(footer,var=current,fg=MUTED,bg=BG).pack(side="left")
+        def select_theme(name):
+            chosen.set(name)
+            current.set("Actual: "+name if name==self.theme_name else "Seleccionado: "+name)
+            for n,card_widget in cards.items():
+                card_widget.configure(highlightbackground=ACCENT2 if n==name else LINE)
+            apply_btn.configure(state="disabled" if name==self.theme_name else "normal")
+        def apply_choice():
+            name=chosen.get()
+            if name==self.theme_name:win.destroy();return
+            if self.audio and not messagebox.askyesno("Cambiar tema","Se detendrá el visualizador musical para cambiar el tema. ¿Continuar?",parent=win):return
+            win.destroy();self.set_theme(name)
+        apply_btn=button(footer,"Aplicar tema",apply_choice,"accent");apply_btn.pack(side="right")
+        button(footer,"Cancelar",win.destroy).pack(side="right",padx=(0,8))
+        for n,(name,(palette,accent,accent2,light,retro)) in enumerate(THEMES.items()):
+            b,p,c,c2,line,fg,muted,hover,canvas,board=palette
+            frame=tk.Frame(grid,bg=CARD,highlightthickness=2,highlightbackground=LINE,cursor="hand2")
+            frame.grid(row=n//3,column=n%3,padx=5,pady=5,sticky="nsew");cards[name]=frame
+            preview=tk.Canvas(frame,width=208,height=76,bg=b,highlightthickness=0,cursor="hand2")
+            preview.pack(fill="x",padx=4,pady=4)
+            preview.create_rectangle(4,5,204,71,fill=c,outline=line)
+            preview.create_rectangle(4,5,204,19,fill=p,outline=line)
+            preview.create_rectangle(12,10,54,14,fill=accent,outline="")
+            preview.create_rectangle(13,26,137,65,fill=board,outline=line)
+            for row in range(3):
+                for col in range(10):
+                    x=18+col*11.6;y=30+row*10
+                    fill=accent if (row+col)%4==0 else c2
+                    preview.create_rectangle(x,y,x+9,y+8,fill=fill,outline=line if retro else "")
+            preview.create_rectangle(145,26,197,65,fill=c2,outline=line)
+            preview.create_rectangle(151,33,191,40,fill=accent,outline="")
+            preview.create_rectangle(151,46,184,48,fill=muted,outline="")
+            preview.create_rectangle(151,54,191,59,fill=accent2,outline="")
+            caption=label(frame,name,10,FG,True,bg=CARD,cursor="hand2");caption.pack(anchor="w",padx=8,pady=(0,6))
+            if name==self.theme_name:caption.configure(text=name+"  (actual)")
+            for widget in (frame,preview,caption):widget.bind("<Button-1>",lambda e,n=name:select_theme(n))
+            frame.bind("<Double-Button-1>",lambda e,n=name:(select_theme(n),apply_choice()))
+        select_theme(self.theme_name)
+        win.bind("<Escape>",lambda e:win.destroy())
+        win.bind("<Return>",lambda e:apply_choice())
+        win.update_idletasks()
+        win.geometry("+%d+%d"%(max(0,self.root.winfo_rootx()+(self.root.winfo_width()-win.winfo_reqwidth())//2),max(0,self.root.winfo_rooty()+(self.root.winfo_height()-win.winfo_reqheight())//2)))
+        win.grab_set();win.focus_set()
+
+    def confirm_theme(self,name):
+        if name==self.theme_name:return
+        if self.audio and not messagebox.askyesno("Cambiar tema","Se detendrá el visualizador musical. ¿Continuar?",parent=self.root):return
+        self.set_theme(name)
+
+    def set_theme(self,name):
+        if name not in THEMES or name==self.theme_name:return
+        self.theme_name=name;self.close(restart=True)
+
+    # ───────────────────────────── ciclo de vida ─────────────────────────────
+    def close(self,restart=False):
+        if self.audio:self.audio.stop()
+        self.save();self.executor.shutdown(wait=True,cancel_futures=True);self.link.close()
+        if restart:os.execv(sys.executable,[sys.executable]+sys.argv)
+        self.root.destroy()
+
+    def run(self):
+        self.root.protocol("WM_DELETE_WINDOW",self.close)
+        self.root.after(2,self.tick);self.root.after(300,self.connect)
+        self.root.mainloop()
+
+def main():
+    p=argparse.ArgumentParser(description="FuryRGB TS61: iluminación del FuryCube RFG61")
+    p.add_argument("command",nargs="?",choices=["gui","udev-rule"],default="gui")
+    p.add_argument("--demo",action="store_true",help="Simula el teclado (para probar la interfaz sin hardware)")
+    a=p.parse_args()
+    if a.command=="udev-rule":print(UDEV);return
+    if tk is None:sys.exit("Falta tkinter (en Arch/CachyOS: sudo pacman -S tk)")
+    theme=saved_theme();apply_theme(theme);Studio(a.demo,theme).run()
+
+if __name__=="__main__":main()
