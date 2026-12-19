@@ -12,3 +12,8 @@ __pycache__/
 *.pcap*
 studio.json
 backups/
+
+# Local Windows builds
+build/
+dist/
+*.spec

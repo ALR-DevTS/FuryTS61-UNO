@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""FuryRGB TS61 3.2 para el teclado FuryCube RFG61 (firmware con hotfix Stage 2 verificado).
-Sin operaciones de firmware: solo comandos HID de iluminación en tiempo de ejecución."""
+"""FuryRGB TS61 3.5 for the FuryCube RFG61 with the Stage 2 hotfix.
+No firmware operations: runtime HID lighting only."""
 import random
 import argparse, array, colorsys, concurrent.futures, json, math, os, select
 import shutil, subprocess, sys, threading, time
+import signal, stat, tempfile, uuid
+WINDOWS=sys.platform=="win32"
+if WINDOWS:
+    import msvcrt
+else:
+    import fcntl
 from pathlib import Path
+import i18n
+from i18n import tr, tr_error, LANGUAGES, saved_language
 
-VERSION="3.2"
+VERSION="3.5"
 FPS_OPTIONS=(10,15,20,30,45,60,90,120)
 AUDIO_DEFAULTS=("#2678ff","#45ff26","#ff4926","#8053ff")
 MAGIC=bytes.fromhex("86 54 53 02")
@@ -23,7 +31,8 @@ ROWS=[
 ]
 KEYS=[(r,c,label,width) for r,row in enumerate(ROWS) for c,(label,width) in enumerate(row)]
 assert len(KEYS)==len(DEFAULT_MAP)==61
-CONFIG=Path(os.environ.get("XDG_CONFIG_HOME",str(Path.home()/".config")))/"furyrgb"/"studio.json"
+CONFIG=(Path(os.environ.get("LOCALAPPDATA",str(Path.home()/"AppData"/"Local")))/"FuryRGB"/"studio.json"
+        if WINDOWS else Path(os.environ.get("XDG_CONFIG_HOME",str(Path.home()/".config")))/"furyrgb"/"studio.json")
 UDEV='SUBSYSTEM=="hidraw", KERNELS=="0003:0603:0061.*", IMPORT{builtin}="usb_id"\nSUBSYSTEM=="hidraw", ENV{ID_VENDOR_ID}=="0603", ENV{ID_MODEL_ID}=="0061", ENV{ID_USB_INTERFACE_NUM}=="02", TAG+="uaccess"'
 
 def discover():
@@ -275,7 +284,7 @@ class Demo:
 
 class AudioMonitor:
     """Read only the default output monitor, never the microphone."""
-    def __init__(self):self.proc=None;self.stop_event=threading.Event();self.levels=(0,0,0);self.error=None
+    def __init__(self):self.proc=None;self.stop_event=threading.Event();self.ready=threading.Event();self.levels=(0,0,0);self.error=None
     def start(self):
         if not shutil.which("pactl") or not shutil.which("parec"):
             raise RuntimeError("Faltan pactl/parec (instala libpulse).")
@@ -286,7 +295,7 @@ class AudioMonitor:
             raise RuntimeError("No se encontró el monitor de la salida de audio.")
         self.proc=subprocess.Popen(["parec","--raw","--format=s16le","--rate=16000","--channels=1","--latency-msec=20","--process-time-msec=10","--device="+monitor],
                                     stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
-        threading.Thread(target=self.read,daemon=True).start()
+        self.reader=threading.Thread(target=self.read,daemon=True);self.reader.start()
         return monitor
     def read(self):
         bass=mid=0.0;peak=[.025]*3;prev=[0.0]*3
@@ -309,7 +318,7 @@ class AudioMonitor:
                     a=max(0,min(1,v/peak[i]))
                     if v<.002:a=0
                     prev[i]=.85*a+.15*prev[i] if a>prev[i] else .65*a+.35*prev[i]
-                self.levels=tuple(prev)
+                self.levels=tuple(prev);self.ready.set()
             if not self.stop_event.is_set():self.error="La captura de audio terminó."
         except Exception as exc:
             if not self.stop_event.is_set():self.error=str(exc)
@@ -318,7 +327,11 @@ class AudioMonitor:
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:self.proc.wait(timeout=.5)
-            except subprocess.TimeoutExpired:self.proc.kill()
+            except subprocess.TimeoutExpired:self.proc.kill();self.proc.wait()
+        if self.proc:
+            reader=getattr(self,"reader",None)
+            if reader:reader.join(timeout=.5)
+            if self.proc.stdout:self.proc.stdout.close()
 
 
 # ═══════════════════════════════ Conexión al teclado ═══════════════════════════════
@@ -329,6 +342,13 @@ class HIDPersistent(HID):
             try:os.read(self.fd,64)
             except BlockingIOError:break
         return super().exchange(body,expected)
+
+if WINDOWS:
+    from windows_backend import WindowsHIDTransport, WindowsAudioMonitor
+    class WindowsHID(WindowsHIDTransport,HID):
+        """Use the unchanged command allowlist and frame protocol."""
+    HIDPersistent=WindowsHID
+    AudioMonitor=WindowsAudioMonitor
 
 class Link:
     """Mantiene el dispositivo abierto entre envíos: no se vuelve a buscar el teclado en cada frame (más FPS)."""
@@ -345,6 +365,303 @@ class Link:
         if dev is not None:
             try:dev.__exit__(None,None,None)
             except Exception:pass
+
+# ═════════════════════════════ Background playback ═════════════════════════════
+# Private user-session IPC. No privileged service, automatic startup or PID-based killing.
+# Linux transfers the flock descriptor; Windows uses a separate handoff gate to
+# reserve the device while the child obtains its own byte-range lock.
+class PlaybackLease:
+    def __init__(self, directory=None):
+        base=os.environ.get("XDG_RUNTIME_DIR")
+        if directory:self.directory=Path(directory)
+        elif WINDOWS:self.directory=CONFIG.parent/"runtime"
+        else:self.directory=Path(base)/"furyrgb-ts61" if base else Path(tempfile.gettempdir())/f"furyrgb-ts61-{os.getuid()}"
+        self.directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+        st=self.directory.lstat()
+        if not stat.S_ISDIR(st.st_mode) or (not WINDOWS and (st.st_uid!=os.getuid() or st.st_mode&0o077)):
+            raise RuntimeError("El directorio de reproducción no es privado.")
+        self.path=self.directory/"playback.lock"
+        self.gate_path=self.directory/"handoff.lock"
+        self.state_path=self.directory/"playback.json"
+        self.fd=None
+        self.gate_fd=None
+
+    @staticmethod
+    def try_lock(path):
+        flags=os.O_RDWR|os.O_CREAT|(os.O_BINARY if WINDOWS else os.O_NOFOLLOW)
+        fd=os.open(path,flags,0o600)
+        try:
+            if WINDOWS:
+                os.lseek(fd,0,os.SEEK_SET)
+                msvcrt.locking(fd,msvcrt.LK_NBLCK,1)
+            else:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(fd)
+            import errno
+            if isinstance(exc,BlockingIOError) or (WINDOWS and exc.errno in (errno.EACCES,errno.EAGAIN,errno.EDEADLK)):return None
+            raise
+        except BaseException:os.close(fd);raise
+        return fd
+
+    def hold_gate(self,timeout=2):
+        end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            self.gate_fd=self.try_lock(self.gate_path)
+            if self.gate_fd is not None:return
+            time.sleep(.02)
+        raise RuntimeError("El visualizador en segundo plano no respondió.")
+
+    def release_gate(self):
+        if self.gate_fd is not None:os.close(self.gate_fd);self.gate_fd=None
+
+    def acquire(self,handoff=False):
+        if self.fd is not None:raise RuntimeError("Playback lease already held")
+        if WINDOWS and not handoff:
+            gate=self.try_lock(self.gate_path)
+            if gate is None:return False
+            try:self.fd=self.try_lock(self.path)
+            finally:os.close(gate)
+        else:self.fd=self.try_lock(self.path)
+        return self.fd is not None
+
+    def adopt(self,fd):
+        if WINDOWS:raise RuntimeError("Windows workers acquire their own lease")
+        if not os.path.samestat(os.fstat(fd),self.path.stat()):
+            raise RuntimeError("Invalid inherited playback lease")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        self.fd=fd
+
+    def close(self):
+        # On Linux do not explicitly unlock: a child may share the description.
+        if self.fd is not None:os.close(self.fd);self.fd=None
+
+    def read(self):
+        try:
+            state=json.loads(self.state_path.read_text())
+            return state if isinstance(state,dict) else {}
+        except (OSError,ValueError):return {}
+
+    def write(self,state):
+        temp=self.directory/("state-"+uuid.uuid4().hex+".tmp")
+        try:
+            fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            with os.fdopen(fd,"w") as f:json.dump(state,f)
+            for attempt in range(21):
+                try:temp.replace(self.state_path);break
+                except PermissionError:
+                    if not WINDOWS or attempt==20:raise
+                    time.sleep(.01)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    def stop_path(self,token):
+        if not isinstance(token,str) or len(token)!=32 or any(c not in "0123456789abcdef" for c in token):
+            raise ValueError("Invalid playback token")
+        return self.directory/("stop-"+token)
+
+    def request(self,token,reason):
+        if reason not in ("resume","stop"):raise ValueError("Invalid playback request")
+        path=self.stop_path(token)
+        # First request wins, and a stale request cannot affect a later worker.
+        try:fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        except FileExistsError:return
+        with os.fdopen(fd,"w") as f:f.write(reason)
+
+    def requested(self,token):
+        try:reason=self.stop_path(token).read_text()
+        except FileNotFoundError:return None
+        return reason if reason in ("resume","stop") else None
+
+    def wait_for_lease(self,timeout=15,handoff=False):
+        end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            if self.acquire(handoff=handoff):return True
+            time.sleep(.05)
+        return False
+
+
+def validate_music_profile(obj):
+    # Copy and validate existing profile data before sending any HID commands.
+    if not isinstance(obj,dict):raise ValueError("Perfil inválido")
+    obj=dict(obj)
+    m,p,b=obj["map"],obj["colors"],obj["brightness"]
+    if not isinstance(m,list) or not isinstance(p,list) or len(p)!=61 or type(b)is not int or not 0<=b<=100:
+        raise ValueError("Perfil inválido")
+    frame_for(m,p,b)
+    fps=obj.get("audio_fps",30);ac=obj.get("audio_colors",list(AUDIO_DEFAULTS));ast=obj.get("audio_style","Espectro")
+    sens=obj.get("sensitivity",100);spd=obj.get("speed",100);cyc=obj.get("cycle_secs",30);auto=obj.get("auto_cycle",False)
+    keep=obj.get("background_audio",True)
+    if type(fps)is not int or fps not in FPS_OPTIONS or not isinstance(ac,list) or len(ac)!=4 or ast not in STYLES:
+        raise ValueError("Ajustes de audio inválidos")
+    if not (type(sens)is int and 25<=sens<=300 and type(spd)is int and 25<=spd<=200 and type(cyc)is int and 5<=cyc<=120 and isinstance(auto,bool) and isinstance(keep,bool)):
+        raise ValueError("Ajustes de audio inválidos")
+    for c in ac:color(c)
+    obj.update(map=m.copy(),colors=p.copy(),audio_fps=fps,audio_colors=ac.copy(),audio_style=ast,
+               sensitivity=sens,speed=spd,cycle_secs=cyc,auto_cycle=auto,background_audio=keep)
+    return obj
+
+
+def background_loop(lease,token,profile,monitor,link,shutdown):
+    """Run the same frame generator and differential HID transport without Tk."""
+    profile=validate_music_profile(profile)
+    state={"role":"starting","token":token,"profile":profile}
+    reason=None;previous=None;count=0;last_report=time.monotonic()
+    cycle=last_report+profile["cycle_secs"];period=1/profile["audio_fps"]
+    try:
+        monitor.start()
+        # Give the new audio reader a brief chance to receive its first samples.
+        ready=getattr(monitor,"ready",None)
+        if ready is not None:ready.wait(.25)
+        while not shutdown.is_set():
+            reason=lease.requested(token)
+            if reason:break
+            if monitor.error:raise RuntimeError(monitor.error)
+            now=time.monotonic()
+            if profile["auto_cycle"] and now>=cycle:
+                names=list(STYLES)
+                profile["audio_style"]=names[(names.index(profile["audio_style"])+1)%len(names)]
+                cycle=now+profile["cycle_secs"]
+            levels=tuple(min(1,v*profile["sensitivity"]/100) for v in monitor.levels)
+            colors=audio_palette(levels,profile["audio_style"],profile["audio_colors"],now*profile["speed"]/100)
+            frame=frame_for(profile["map"],colors,profile["brightness"])
+            if frame!=previous:
+                link.run(lambda k:k.send_frame(frame,previous))
+                previous=frame;count+=1
+            if state["role"]=="starting" or now-last_report>=1:
+                state.update(role="background",fps=round(count/max(.001,now-last_report),1) if now-last_report>=1 else 0)
+                lease.write(state)
+                last_report=now;count=0
+            # No queue of obsolete frames; wait only for the remainder of this period.
+            shutdown.wait(max(0,now+period-time.monotonic()))
+        reason=reason or "stop"
+        if reason=="stop" and previous is not None:
+            frame=frame_for(profile["map"],profile["colors"],profile["brightness"])
+            link.run(lambda k:k.send_frame(frame,previous))
+        state.update(role="stopped",reason=reason);lease.write(state)
+        return 0
+    except Exception as exc:
+        state.update(role="error",error=str(exc));lease.write(state)
+        return 1
+    finally:
+        try:monitor.stop()
+        finally:link.close();lease.stop_path(token).unlink(missing_ok=True)
+
+
+def app_command(*arguments):
+    # A PyInstaller build runs its own executable, not a Python script path.
+    return [sys.executable,*arguments] if getattr(sys,"frozen",False) else [sys.executable,str(Path(__file__).resolve()),*arguments]
+
+
+def run_background_worker(fd,token):
+    lease=PlaybackLease()
+    if WINDOWS:
+        state=lease.read()
+        if state.get("role")!="starting" or state.get("token")!=token:
+            raise RuntimeError("Invalid background session")
+        if not lease.wait_for_lease(10,handoff=True):
+            raise RuntimeError("El visualizador en segundo plano no respondió.")
+    else:lease.adopt(fd)
+    try:
+        state=lease.read()
+        if state.get("role")!="starting" or state.get("token")!=token:
+            raise RuntimeError("Invalid background session")
+        shutdown=threading.Event()
+        signal.signal(signal.SIGTERM,lambda *_:shutdown.set())
+        signal.signal(signal.SIGINT,lambda *_:shutdown.set())
+        return background_loop(lease,token,state["profile"],AudioMonitor(),Link(HIDPersistent),shutdown)
+    finally:
+        lease.close()
+
+
+def launch_background(lease,profile):
+    if not WINDOWS and os.geteuid()==0:raise RuntimeError("No ejecutes FuryRGB como root.")
+    token=uuid.uuid4().hex
+    profile=validate_music_profile(profile)
+    proc=None
+    if WINDOWS:lease.hold_gate()
+    try:
+        lease.write({"role":"starting","token":token,"profile":profile})
+        kwargs=dict(stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        env=os.environ.copy()
+        if getattr(sys,"frozen",False):env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
+        kwargs["env"]=env
+        if WINDOWS:
+            kwargs["creationflags"]=subprocess.CREATE_NO_WINDOW|subprocess.CREATE_NEW_PROCESS_GROUP
+            proc=subprocess.Popen(app_command("music-worker","--token",token),**kwargs)
+            lease.close() # Child obtains its own lock; gate prevents a third process from taking it.
+        else:
+            proc=subprocess.Popen(app_command("music-worker","--lease-fd",str(lease.fd),"--token",token),
+                start_new_session=True,pass_fds=(lease.fd,),**kwargs)
+        end=time.monotonic()+15
+        while time.monotonic()<end:
+            state=lease.read()
+            if state.get("token")==token:
+                if state.get("role")=="background" and proc.poll() is None:return
+                if state.get("role")=="error":raise RuntimeError(state.get("error","Background playback failed"))
+            if proc.poll() is not None:raise RuntimeError("El visualizador en segundo plano terminó.")
+            time.sleep(.05)
+        raise RuntimeError("El visualizador en segundo plano no respondió.")
+    except BaseException:
+        if proc is not None and proc.poll() is None:
+            lease.request(token,"stop")
+            if not WINDOWS:proc.terminate()
+            try:proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                if WINDOWS:proc.kill()
+                else:
+                    try:os.killpg(proc.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+                proc.wait()
+        if WINDOWS and lease.fd is None and not lease.wait_for_lease(5,handoff=True):
+            raise RuntimeError("El visualizador en segundo plano no respondió.")
+        lease.write({"role":"gui"})
+        raise
+    finally:
+        if WINDOWS:lease.release_gate()
+
+
+def enter_gui(lease):
+    """Acquire exclusive ownership, requesting a safe handback from a worker."""
+    if lease.acquire():
+        lease.write({"role":"gui"})
+        return None
+    state=lease.read()
+    if state.get("role") not in ("starting","background"):
+        raise RuntimeError("FuryRGB ya está abierto.")
+    token=state["token"]
+    lease.request(token,"resume")
+    if not lease.wait_for_lease():raise RuntimeError("El visualizador en segundo plano no respondió.")
+    state=lease.read()
+    profile=state.get("profile") if state.get("token")==token and state.get("reason")=="resume" and state.get("role")=="stopped" else None
+    lease.write({"role":"gui"})
+    return profile
+
+
+def background_command(command):
+    lease=PlaybackLease()
+    try:
+        if lease.acquire():
+            state=lease.read()
+            if command=="music-status" and state.get("role")=="error":
+                print(tr("Error en segundo plano: ")+tr_error(state.get("error","")))
+            else:print(tr("No hay visualizador en segundo plano."))
+            return 0
+        state=lease.read()
+        if state.get("role") not in ("starting","background"):
+            print(tr("FuryRGB está abierto; utiliza el botón Detener."))
+            return 0
+        if command=="music-status":
+            profile=state.get("profile",{})
+            print(tr("Visualizador en segundo plano: {effect} · {fps} FPS",effect=tr(profile.get("audio_style","")),fps=state.get("fps",0)))
+            return 0
+        lease.request(state["token"],"stop")
+        if not lease.wait_for_lease():raise RuntimeError("El visualizador en segundo plano no respondió.")
+        state=lease.read()
+        if state.get("role")=="error":raise RuntimeError(state.get("error",""))
+        print(tr("Visualizador en segundo plano detenido."))
+        return 0
+    finally:lease.close()
+
 
 # ═══════════════════════════════ Interfaz gráfica ═══════════════════════════════
 try:
@@ -409,7 +726,7 @@ def rrect(x1,y1,x2,y2,r):
 
 # ── Widgets con el estilo de la app ──
 def label(p,text="",size=10,fg=None,bold=False,bg=None,var=None,**kw):
-    opts={"textvariable":var} if var is not None else {"text":text}
+    opts={"textvariable":var} if var is not None else {"text":tr(text)}
     return tk.Label(p,bg=bg or p.cget("bg"),fg=fg or FG,font=("TkDefaultFont",size,"bold" if bold else "normal"),**opts,**kw)
 
 def button(p,text,cmd,kind="normal",size=10,padx=12,pady=7,**kw):
@@ -417,18 +734,18 @@ def button(p,text,cmd,kind="normal",size=10,padx=12,pady=7,**kw):
     hov={"normal":HOVER,"accent":ACCENT2,"ghost":CARD2}[kind]
     fgc=contrast_text(bgc) if kind=="accent" else FG
     hfg=contrast_text(hov) if kind=="accent" else FG
-    b=tk.Button(p,text=text,command=cmd,bg=bgc,fg=fgc,activebackground=hov,activeforeground=hfg,relief="raised" if IS_RETRO else "flat",bd=2 if IS_RETRO else 0,
+    b=tk.Button(p,text=tr(text),command=cmd,bg=bgc,fg=fgc,activebackground=hov,activeforeground=hfg,relief="raised" if IS_RETRO else "flat",bd=2 if IS_RETRO else 0,
                 padx=padx,pady=pady,cursor="hand2",highlightthickness=0,font=("TkDefaultFont",size,"bold" if kind=="accent" else "normal"),**kw)
     b.bind("<Enter>",lambda e:b.configure(bg=hov,fg=hfg));b.bind("<Leave>",lambda e:b.configure(bg=bgc,fg=fgc))
     return b
 
 def toggle(p,text,var,value):
-    return tk.Radiobutton(p,text=text,variable=var,value=value,indicatoron=0,anchor="w",bg=CARD2,fg=FG,selectcolor=mix(CARD2,ACCENT,.30),
+    return tk.Radiobutton(p,text=tr(text),variable=var,value=value,indicatoron=0,anchor="w",bg=CARD2,fg=FG,selectcolor=mix(CARD2,ACCENT,.30),
         activebackground=HOVER,activeforeground=FG,relief="raised" if IS_RETRO else "flat",bd=2 if IS_RETRO else 0,padx=12,pady=5,cursor="hand2",highlightthickness=0)
 
 def check(p,text,var,cmd=None,bg=None):
     bg=CARD if bg is None else bg
-    return tk.Checkbutton(p,text=text,variable=var,command=cmd,bg=bg,fg=FG,selectcolor=CARD2,activebackground=bg,activeforeground=FG,
+    return tk.Checkbutton(p,text=tr(text),variable=var,command=cmd,bg=bg,fg=FG,selectcolor=CARD2,activebackground=bg,activeforeground=FG,
         highlightthickness=0,bd=0,cursor="hand2")
 
 def slider(p,text,var,lo,hi,cmd=None,fmt="{}"):
@@ -447,7 +764,7 @@ def card(p,title):
     outer=tk.Frame(p,bg=CARD,highlightbackground=LINE,highlightthickness=1)
     head=tk.Frame(outer,bg=CARD);head.pack(fill="x",padx=12,pady=(9,4))
     tk.Frame(head,bg=ACCENT,width=3,height=12).pack(side="left",padx=(0,7))
-    label(head,title.upper(),9,MUTED,True,bg=CARD).pack(side="left")
+    label(head,tr(title).upper(),9,MUTED,True,bg=CARD).pack(side="left")
     inner=tk.Frame(outer,bg=CARD);inner.pack(fill="both",expand=True,padx=12,pady=(0,10))
     return outer,inner,head
 
@@ -459,8 +776,9 @@ class Studio:
     MODS=("Ctrl","Win","Alt","Fn","Menu","Shift","Caps","Tab")
 
     # ───────────────────────────── construcción ─────────────────────────────
-    def __init__(self,demo=False,theme=DEFAULT_THEME):
-        self.demo=demo;self.theme_name=theme
+    def __init__(self,demo=False,theme=DEFAULT_THEME,lease=None,resume_profile=None):
+        self.lease=lease;self.resume_profile=resume_profile
+        self.demo=demo;self.theme_name=theme;self.language=i18n.LANG
         self.link=Link(Demo if demo else HIDPersistent)
         self.executor=concurrent.futures.ThreadPoolExecutor(max_workers=1)
         self.root=root=tk.Tk()
@@ -483,10 +801,12 @@ class Studio:
         self.hexvar=tk.StringVar();self.H=tk.IntVar();self.S=tk.IntVar();self.V=tk.IntVar();self._lock=False
         self.grad_name=tk.StringVar(value="Arcoíris");self.grad_dir=tk.StringVar(value="Horizontal")
         self.raw=tk.IntVar(value=self.mapping[0]);self.show_idx=tk.BooleanVar(value=False)
-        self.sel_text=tk.StringVar();self.status=tk.StringVar(value="Modo demostración" if self.demo else "Listo para conectar")
-        self.mode=tk.StringVar(value="Editor");self.pill=tk.StringVar(value="○  Sin conexión")
+        self.sel_text=tk.StringVar();self.status=tk.StringVar(value=tr("Modo demostración" if self.demo else "Listo para conectar"))
+        self.mode=tk.StringVar(value="Editor");self.mode_display=tk.StringVar(value=tr("Editor"));self.pill=tk.StringVar(value=tr("○  Sin conexión"))
+        self.mode.trace_add("write",lambda *_:self.mode_display.set(tr(self.mode.get())))
         self.style_name=tk.StringVar(value="Espectro");self.style_info=tk.StringVar()
         self.fps=tk.StringVar(value="30");self.sens=tk.IntVar(value=100);self.speed=tk.IntVar(value=100)
+        self.keep_audio=tk.BooleanVar(value=True)
         self.auto_cycle=tk.BooleanVar(value=False);self.cycle_secs=tk.IntVar(value=30);self.audio_colors=list(AUDIO_DEFAULTS)
         self.audio_btns=[];self.recent_sw=[];self.audio=None;self.live_preview=None;self.last_sent=None
         self.future=None;self.pending=False;self.audio_epoch=0;self.next_frame=0.0;self.next_preview=0.0
@@ -508,21 +828,24 @@ class Studio:
     def build_menu(self):
         r=self.root;kw=dict(tearoff=0,bg=PANEL,fg=FG,activebackground=ACCENT,activeforeground=contrast_text(ACCENT),bd=0)
         bar=tk.Menu(r,**kw);r.config(menu=bar)
-        m=tk.Menu(bar,**kw);bar.add_cascade(label="Archivo",menu=m)
-        m.add_command(label="Exportar perfil…",command=self.export);m.add_command(label="Cargar perfil…",command=self.load)
-        m.add_separator();m.add_command(label="Salir",command=self.close)
-        m=tk.Menu(bar,**kw);bar.add_cascade(label="Edición",menu=m)
-        m.add_command(label="Deshacer  (Ctrl+Z)",command=self.undo);m.add_command(label="Rehacer  (Ctrl+Y)",command=self.redo)
-        m.add_separator();m.add_command(label="Seleccionar todo  (Ctrl+A)",command=self.select_all)
-        m=tk.Menu(bar,**kw);bar.add_cascade(label="Teclado",menu=m)
-        m.add_command(label="Conectar",command=self.connect);m.add_command(label="Aplicar al teclado  (Ctrl+Enter)",command=self.apply)
-        m.add_command(label="Restaurar modo nativo",command=self.original);m.add_separator()
-        m.add_command(label="Restablecer mapa de LEDs",command=self.resetmap)
-        m=tk.Menu(bar,**kw);bar.add_cascade(label="Tema",menu=m)
-        m.add_command(label="Elegir tema…",command=self.theme_picker);m.add_separator()
-        for name in THEMES:m.add_command(label=name+("  ✓" if name==self.theme_name else ""),command=lambda n=name:self.confirm_theme(n))
-        m=tk.Menu(bar,**kw);bar.add_cascade(label="Ayuda",menu=m)
-        m.add_command(label="Atajos de teclado",command=self.show_help)
+        m=tk.Menu(bar,**kw);bar.add_cascade(label=tr("Archivo"),menu=m)
+        m.add_command(label=tr("Exportar perfil…"),command=self.export);m.add_command(label=tr("Cargar perfil…"),command=self.load)
+        m.add_separator();m.add_command(label=tr("Salir"),command=self.close)
+        m=tk.Menu(bar,**kw);bar.add_cascade(label=tr("Edición"),menu=m)
+        m.add_command(label=tr("Deshacer  (Ctrl+Z)"),command=self.undo);m.add_command(label=tr("Rehacer  (Ctrl+Y)"),command=self.redo)
+        m.add_separator();m.add_command(label=tr("Seleccionar todo  (Ctrl+A)"),command=self.select_all)
+        m=tk.Menu(bar,**kw);bar.add_cascade(label=tr("Teclado"),menu=m)
+        m.add_command(label=tr("Conectar"),command=self.connect);m.add_command(label=tr("Aplicar al teclado  (Ctrl+Enter)"),command=self.apply)
+        m.add_command(label=tr("Restaurar modo nativo"),command=self.original);m.add_separator()
+        m.add_command(label=tr("Restablecer mapa de LEDs"),command=self.resetmap)
+        m=tk.Menu(bar,**kw);bar.add_cascade(label=tr("Tema"),menu=m)
+        m.add_command(label=tr("Elegir tema…"),command=self.theme_picker);m.add_separator()
+        for name in THEMES:m.add_command(label=tr(name)+("  ✓" if name==self.theme_name else ""),command=lambda n=name:self.confirm_theme(n))
+        m=tk.Menu(bar,**kw);bar.add_cascade(label=tr("Idioma"),menu=m)
+        for code,name in LANGUAGES.items():
+            m.add_command(label=name+("  ✓" if code==self.language else ""),command=lambda code=code:self.set_language(code))
+        m=tk.Menu(bar,**kw);bar.add_cascade(label=tr("Ayuda"),menu=m)
+        m.add_command(label=tr("Atajos de teclado"),command=self.show_help)
 
     def build_header(self):
         h=tk.Frame(self.root,bg=PANEL);h.pack(fill="x")
@@ -562,7 +885,7 @@ class Studio:
         nav=tk.Frame(h,bg=PANEL);nav.pack(side="left",padx=10);self.nav={}
         for name in self.PAGES:
             f=tk.Frame(nav,bg=PANEL,cursor="hand2");f.pack(side="left",padx=2)
-            t=tk.Label(f,text=name.upper(),bg=PANEL,fg=MUTED,font=("TkDefaultFont",9,"bold"),padx=9,pady=11);t.pack()
+            t=tk.Label(f,text=tr(name).upper(),bg=PANEL,fg=MUTED,font=("TkDefaultFont",9,"bold"),padx=9,pady=11);t.pack()
             u=tk.Frame(f,bg=PANEL,height=3);u.pack(fill="x")
             for w in (f,t):w.bind("<Button-1>",lambda e,n=name:self.show_page(n))
             self.nav[name]=(t,u)
@@ -570,7 +893,7 @@ class Studio:
         button(right,"Conectar",self.connect,"accent",pady=6,padx=9).pack(side="right",padx=(6,0))
         button(right,"Tema",self.theme_picker,pady=6,padx=9).pack(side="right",padx=(6,0))
         self.pill_lbl=tk.Label(right,textvariable=self.pill,bg=CARD,fg=MUTED,font=("TkDefaultFont",9,"bold"),padx=7,pady=6);self.pill_lbl.pack(side="right")
-        tk.Label(right,textvariable=self.mode,bg=CARD2,fg=ACCENT2,font=("TkDefaultFont",9,"bold"),padx=6,pady=6,width=7).pack(side="right",padx=(0,5))
+        tk.Label(right,textvariable=self.mode_display,bg=CARD2,fg=ACCENT2,font=("TkDefaultFont",9,"bold"),padx=6,pady=6,width=7).pack(side="right",padx=(0,5))
         tk.Frame(self.root,bg=ACCENT,height=2).pack(fill="x")
 
     def build_statusbar(self):
@@ -605,15 +928,23 @@ class Studio:
         for f in self.pages.values():f.pack_forget()
 
     def combo(self,p,var,values,**kw):
-        cb=ttk.Combobox(p,textvariable=var,values=values,state="readonly",**kw)
-        cb.bind("<<ComboboxSelected>>",lambda e:self.cv.focus_set(),add="+");return cb
+        # UI selection is translated, but the bound profile value remains canonical.
+        keys=[str(v) for v in values]
+        display=tk.StringVar(value=tr(var.get()))
+        cb=ttk.Combobox(p,textvariable=display,values=[tr(k) for k in keys],state="readonly",**kw)
+        def change(_event):
+            n=cb.current()
+            if 0<=n<len(keys):var.set(keys[n])
+            self.cv.focus_set()
+        var.trace_add("write",lambda *_:display.set(tr(var.get())))
+        cb.bind("<<ComboboxSelected>>",change,add="+");return cb
 
     # ── Página: Iluminación ──
     def page_paint(self,page):
         for c,w in enumerate((3,5,4,4)):page.columnconfigure(c,weight=w,uniform="p")
         page.rowconfigure(0,weight=1)
         o,box,_=card(page,"Herramientas");o.grid(row=0,column=0,sticky="nsew",padx=(0,8))
-        for key,name,hot in self.TOOLS:toggle(box,f"{name}   ({hot})",self.tool,key).pack(fill="x",pady=2)
+        for key,name,hot in self.TOOLS:toggle(box,f"{tr(name)}   ({hot})",self.tool,key).pack(fill="x",pady=2)
         r=tk.Frame(box,bg=CARD);r.pack(fill="x",pady=(8,0))
         button(r,"↶ Deshacer",self.undo,size=9,padx=6).pack(side="left",expand=True,fill="x",padx=(0,3))
         button(r,"↷ Rehacer",self.redo,size=9,padx=6).pack(side="left",expand=True,fill="x",padx=(3,0))
@@ -676,8 +1007,8 @@ class Studio:
         sb.pack(side="right",fill="y");self.tree.pack(side="left",fill="both",expand=True)
         for cat in CATEGORIES:
             names=[n for n,(c,f) in STYLES.items() if c==cat]
-            self.tree.insert("","end",iid="cat:"+cat,text=f"{cat}   ({len(names)})",open=False)
-            for n in names:self.tree.insert("cat:"+cat,"end",iid="st:"+n,text=n)
+            self.tree.insert("","end",iid="cat:"+cat,text=f"{tr(cat)}   ({len(names)})",open=False)
+            for n in names:self.tree.insert("cat:"+cat,"end",iid="st:"+n,text=tr(n))
         self.tree.bind("<<TreeviewSelect>>",self.on_tree);self.tree.bind("<Double-1>",self.on_tree_double)
         label(box,var=self.style_info,size=9,fg=MUTED,bg=CARD).pack(anchor="w",pady=(6,0))
         o,box,_=card(page,"Reproducción");o.grid(row=0,column=1,sticky="nsew",padx=4)
@@ -690,10 +1021,11 @@ class Studio:
         slider(box,"Velocidad",self.speed,25,200,self.request_save,"{} %").pack(fill="x")
         check(box,"Cambiar de efecto automáticamente",self.auto_cycle,self.request_save).pack(anchor="w",pady=(6,0))
         slider(box,"Cambiar cada",self.cycle_secs,5,120,self.request_save,"{} s").pack(fill="x")
+        if not self.demo:check(box,"Seguir al cerrar la ventana",self.keep_audio,self.request_save).pack(anchor="w",pady=(5,0))
         o,box,_=card(page,"Colores del audio");o.grid(row=0,column=2,sticky="nsew",padx=(4,0))
         g=tk.Frame(box,bg=CARD);g.pack(fill="x");g.columnconfigure((0,1),weight=1,uniform="c")
         for n,name in enumerate(("Graves","Medios","Agudos","Pulso")):
-            b=tk.Button(g,text=name,command=lambda n=n:self.choose_audio_color(n),relief="flat",bd=0,pady=10,cursor="hand2",highlightthickness=0,font=("TkDefaultFont",10,"bold"))
+            b=tk.Button(g,text=tr(name),command=lambda n=n:self.choose_audio_color(n),relief="flat",bd=0,pady=10,cursor="hand2",highlightthickness=0,font=("TkDefaultFont",10,"bold"))
             b.grid(row=n//2,column=n%2,sticky="ew",padx=2,pady=2);self.audio_btns.append(b)
         label(box,"Paletas",9,MUTED,bg=CARD).pack(anchor="w",pady=(10,2))
         g=tk.Frame(box,bg=CARD);g.pack(fill="x");g.columnconfigure((0,1,2),weight=1,uniform="p")
@@ -707,7 +1039,7 @@ class Studio:
         g=tk.Frame(box,bg=CARD);g.pack(fill="both",expand=True)
         for n in range(20):
             g.columnconfigure(n%5,weight=1,uniform="n");g.rowconfigure(n//5,weight=1)
-            button(g,f"Efecto {n+1:02d}",lambda n=n+1:self.native_apply(n),size=11,pady=6).grid(row=n//5,column=n%5,sticky="nsew",padx=3,pady=3)
+            button(g,tr("Efecto {n}",n=f"{n+1:02d}"),lambda n=n+1:self.native_apply(n),size=11,pady=6).grid(row=n//5,column=n%5,sticky="nsew",padx=3,pady=3)
 
     # ── Página: Calibración ──
     def page_calib(self,page):
@@ -748,14 +1080,14 @@ class Studio:
         except tk.TclError:pass
 
     def set_connected(self,ok):
-        self.pill.set("●  RFG61 conectado" if ok else "○  Sin conexión")
+        self.pill.set(tr("●  RFG61 conectado" if ok else "○  Sin conexión"))
         self.pill_lbl.configure(fg=OK if ok else MUTED)
 
     def show_help(self):
-        messagebox.showinfo("Atajos","B Pincel · E Borrador · I Cuentagotas · G Relleno · S Selección · D Degradado\n\n"
+        messagebox.showinfo(tr("Atajos"),tr("B Pincel · E Borrador · I Cuentagotas · G Relleno · S Selección · D Degradado\n\n"
             "Clic derecho en una tecla: cuentagotas\nCtrl+Z / Ctrl+Y: deshacer / rehacer\nCtrl+A: seleccionar todo\n"
             "Ctrl+Enter: aplicar al teclado\nEsc: quitar selección múltiple\n\nCon la herramienta Degradado arrastra sobre el teclado "
-            "para pintar de color A a color B en esa dirección.",parent=self.root)
+            "para pintar de color A a color B en esa dirección."),parent=self.root)
 
     def bind_keys(self):
         r=self.root
@@ -818,7 +1150,7 @@ class Studio:
     def refresh(self):
         if not self.poly:return
         for i in range(61):self.style_key(i)
-        k=KEYS[self.focus];self.sel_text.set(f"{k[2]}  ·  índice {self.mapping[self.focus]}  ·  {len(self.selected)} seleccionada(s)")
+        k=KEYS[self.focus];self.sel_text.set(tr("{key}  ·  índice {index}  ·  {count} seleccionada(s)",key=k[2],index=self.mapping[self.focus],count=len(self.selected)))
 
     def refresh_idx(self):
         if not self.idx:return
@@ -1012,21 +1344,21 @@ class Studio:
     # ───────────────────────────── calibración ─────────────────────────────
     def read_index(self):
         try:n=int(self.raw.get());assert 0<=n<SLOTS;return n
-        except (ValueError,AssertionError,tk.TclError):self.status.set("Índice entre 0 y 115");return None
+        except (ValueError,AssertionError,tk.TclError):self.set_status("Índice entre 0 y 115");return None
 
     def assign(self):
         n=self.read_index()
         if n is None:return
         old=self.mapping[self.focus]
         if n in self.mapping:self.mapping[self.mapping.index(n)]=old
-        self.mapping[self.focus]=n;self.refresh();self.request_save();self.status.set("Índice asignado")
+        self.mapping[self.focus]=n;self.refresh();self.request_save();self.set_status("Índice asignado")
 
     def probe(self):
         n=self.read_index()
         if n is None:return
         self.stop_audio(False);self.last_sent=None
         frame=bytearray(SLOTS*3);frame[n*3:n*3+3]=bytes([32,32,32]);frame=bytes(frame)
-        self.submit(lambda:self.worker_frame(frame,None,None),f"Probando índice {n}…")
+        self.submit(lambda:self.worker_frame(frame,None,None),tr("Probando índice {n}…",n=n))
 
     def step_index(self,d):
         n=self.read_index()
@@ -1037,14 +1369,17 @@ class Studio:
         i=(self.focus+d)%61;self.selected={i};self.set_focus(i);self.refresh()
 
     def resetmap(self):
-        self.mapping[:]=DEFAULT_MAP;self.raw.set(self.mapping[self.focus]);self.refresh();self.request_save();self.status.set("Mapa de referencia restaurado")
+        self.mapping[:]=DEFAULT_MAP;self.raw.set(self.mapping[self.focus]);self.refresh();self.request_save();self.set_status("Mapa de referencia restaurado")
 
     # ───────────────────────────── hardware ─────────────────────────────
+    def set_status(self,message):
+        self.status.set(tr_error(message))
+
     def submit(self,job,msg="Enviando…",quiet=False):
         if self.future is not None:
-            if not quiet:self.status.set("Ocupado; espera un momento y vuelve a intentar.")
+            if not quiet:self.set_status("Ocupado; espera un momento y vuelve a intentar.")
             return False
-        if not quiet:self.status.set(msg)
+        if not quiet:self.set_status(msg)
         self.future=self.executor.submit(job);return True
 
     def worker_frame(self,frame,previous,epoch):
@@ -1072,7 +1407,7 @@ class Studio:
     def native_apply(self,n):
         self.stop_audio(False);self.last_sent=None
         def work():
-            self.link.run(lambda k:(k.exit_custom(),k.native(3,n)));return f"Efecto nativo {n:02d}"
+            self.link.run(lambda k:(k.exit_custom(),k.native(3,n)));return tr("Efecto nativo {n:02d}",n=n)
         self.submit(work)
 
     def poll_future(self):
@@ -1083,24 +1418,26 @@ class Studio:
         except Exception as e:
             self.last_sent=None;self.set_connected(False)
             if self.mode.get()=="Música":self.stop_audio(False)
-            self.status.set("Error: "+str(e));return
+            self.set_status("Error: "+str(e));return
         self.set_connected(True)
         if isinstance(msg,tuple):
             _,frame,epoch=msg
-            if epoch is None:self.last_sent=frame;self.status.set("Iluminación aplicada")
+            if epoch is None:self.last_sent=frame;self.set_status("Iluminación aplicada")
             elif epoch==self.audio_epoch:self.last_sent=frame;self.audio_count+=1
-        else:self.status.set(msg)
+        else:self.set_status(msg)
 
     # ───────────────────────────── música ─────────────────────────────
     def start_audio(self):
         self.stop_audio(False)
+        self.pending=False
+        if self.live_job is not None:self.root.after_cancel(self.live_job);self.live_job=None
         try:
             self.audio=None if self.demo else AudioMonitor()
             src=self.audio.start() if self.audio else "Simulación"
         except Exception as e:
-            self.audio=None;self.status.set(str(e));return
+            self.audio=None;self.set_status(str(e));return
         now=time.monotonic();self.next_frame=0.0;self.audio_count=0;self.audio_started=now;self.next_cycle=now+self.cycle_secs.get()
-        self.mode.set("Música");self.status.set("Audio: "+src)
+        self.mode.set("Música");self.set_status("Audio: "+tr(src))
 
     def stop_audio(self,restore=False):
         self.audio_epoch+=1;self.last_sent=None
@@ -1114,14 +1451,14 @@ class Studio:
 
     def audio_step(self,now):
         if now-self.audio_started>=1:
-            self.status.set(f"Música activa · {self.audio_count/(now-self.audio_started):.0f}/{self.fps.get()} FPS enviados")
+            self.set_status(tr("Música activa · {real:.0f}/{target} FPS enviados",real=self.audio_count/(now-self.audio_started),target=self.fps.get()))
             self.audio_count=0;self.audio_started=now
         if self.auto_cycle.get() and now>=self.next_cycle:
             names=list(STYLES);self.set_style(names[(names.index(self.style_name.get())+1)%len(names)]);self.next_cycle=now+max(5,self.cycle_secs.get())
         if now>=self.next_frame and self.future is None:
             self.next_frame=now+1/int(self.fps.get())
             if self.audio and self.audio.error:
-                err=self.audio.error;self.stop_audio(False);self.status.set(err);return
+                err=self.audio.error;self.stop_audio(False);self.set_status(err);return
             levels=self.audio.levels if self.audio else tuple((math.sin(now*(2+i))+1)/2 for i in range(3))
             self.live_preview=self.audio_frame(levels)
             f=frame_for(self.mapping,self.live_preview,self.brightness.get())
@@ -1141,7 +1478,7 @@ class Studio:
         self.next_frame=0.0;self.request_save()
 
     def update_style_info(self):
-        n=self.style_name.get();self.style_info.set(f"{n}  ·  {STYLES[n][0]}" if n in STYLES else "")
+        n=self.style_name.get();self.style_info.set(f"{tr(n)}  ·  {tr(STYLES[n][0])}" if n in STYLES else "")
 
     def set_style(self,name):
         if name not in STYLES:return
@@ -1177,20 +1514,14 @@ class Studio:
     def profile(self):
         return {"version":1,"map":self.mapping,"colors":self.palette,"brightness":self.brightness.get(),"audio_fps":int(self.fps.get()),
             "audio_colors":self.audio_colors.copy(),"audio_style":self.style_name.get(),"sensitivity":self.sens.get(),"speed":self.speed.get(),
-            "auto_cycle":self.auto_cycle.get(),"cycle_secs":self.cycle_secs.get(),"theme":self.theme_name,"theme_revision":THEME_REVISION}
+            "auto_cycle":self.auto_cycle.get(),"cycle_secs":self.cycle_secs.get(),"background_audio":self.keep_audio.get(),"theme":self.theme_name,"theme_revision":THEME_REVISION,"language":self.language}
 
     def apply_profile(self,obj):
-        m,p,b=obj["map"],obj["colors"],obj["brightness"]
-        if not isinstance(p,list) or len(p)!=61 or not isinstance(b,int) or not 0<=b<=100:raise ValueError("Perfil inválido")
-        fps=obj.get("audio_fps",30);ac=obj.get("audio_colors",list(AUDIO_DEFAULTS));ast=obj.get("audio_style","Espectro")
-        sens=obj.get("sensitivity",100);spd=obj.get("speed",100);cyc=obj.get("cycle_secs",30);auto=obj.get("auto_cycle",False)
-        if fps not in FPS_OPTIONS or not isinstance(ac,list) or len(ac)!=4 or ast not in STYLES:raise ValueError("Ajustes de audio inválidos")
-        if not (isinstance(sens,int) and 25<=sens<=300 and isinstance(spd,int) and 25<=spd<=200 and isinstance(cyc,int) and 5<=cyc<=120 and isinstance(auto,bool)):
-            raise ValueError("Ajustes de audio inválidos")
-        for c in ac:color(c)
-        frame_for(m,p,b)
-        self.fps.set(str(fps));self.audio_colors[:]=ac;self.style_name.set(ast);self.sens.set(sens);self.speed.set(spd)
-        self.cycle_secs.set(cyc);self.auto_cycle.set(auto);self.mapping=m.copy();self.palette=p.copy();self.brightness.set(b)
+        obj=validate_music_profile(obj)
+        self.fps.set(str(obj["audio_fps"]));self.audio_colors[:]=obj["audio_colors"];self.style_name.set(obj["audio_style"])
+        self.sens.set(obj["sensitivity"]);self.speed.set(obj["speed"]);self.cycle_secs.set(obj["cycle_secs"])
+        self.auto_cycle.set(obj["auto_cycle"]);self.keep_audio.set(obj["background_audio"])
+        self.mapping=obj["map"];self.palette=obj["colors"];self.brightness.set(obj["brightness"])
         self.raw.set(self.mapping[self.focus])
 
     def sync_ui(self):
@@ -1205,26 +1536,26 @@ class Studio:
         try:
             CONFIG.parent.mkdir(parents=True,exist_ok=True)
             tmp=CONFIG.with_suffix(".tmp");tmp.write_text(json.dumps(self.profile(),indent=2));tmp.replace(CONFIG)
-        except OSError as e:self.status.set(str(e))
+        except OSError as e:self.set_status(str(e))
 
     def export(self):
-        path=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[("Perfil JSON","*.json")])
+        path=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[(tr("Perfil JSON"),"*.json")])
         if path:
-            try:Path(path).write_text(json.dumps(self.profile(),indent=2));self.status.set("Perfil exportado")
-            except OSError as e:self.status.set(str(e))
+            try:Path(path).write_text(json.dumps(self.profile(),indent=2));self.set_status("Perfil exportado")
+            except OSError as e:self.set_status(str(e))
 
     def load(self):
-        path=filedialog.askopenfilename(filetypes=[("Perfil JSON","*.json")])
+        path=filedialog.askopenfilename(filetypes=[(tr("Perfil JSON"),"*.json")])
         if path:
-            try:self.apply_profile(json.loads(Path(path).read_text()));self.sync_ui();self.changed();self.status.set("Perfil cargado")
-            except (OSError,ValueError,KeyError,TypeError) as e:self.status.set("Perfil inválido: "+str(e))
+            try:self.apply_profile(json.loads(Path(path).read_text()));self.sync_ui();self.changed();self.set_status("Perfil cargado")
+            except (OSError,ValueError,KeyError,TypeError) as e:self.set_status("Perfil inválido: "+str(e))
 
     def theme_picker(self):
         existing=getattr(self,"theme_dialog",None)
         if existing is not None and existing.winfo_exists():
             existing.lift();return
         win=self.theme_dialog=tk.Toplevel(self.root)
-        win.title("FuryRGB TS61 · Apariencia");win.configure(bg=BG);win.transient(self.root)
+        win.title(tr("FuryRGB TS61 · Apariencia"));win.configure(bg=BG);win.transient(self.root)
         win.resizable(False,False)
         content=tk.Frame(win,bg=BG,padx=18,pady=14);content.pack(fill="both",expand=True)
         label(content,"Elige tu tema",18,FG,True,bg=BG).pack(anchor="w")
@@ -1236,14 +1567,14 @@ class Studio:
         label(footer,var=current,fg=MUTED,bg=BG).pack(side="left")
         def select_theme(name):
             chosen.set(name)
-            current.set("Actual: "+name if name==self.theme_name else "Seleccionado: "+name)
+            current.set(tr("Actual: ")+tr(name) if name==self.theme_name else tr("Seleccionado: ")+tr(name))
             for n,card_widget in cards.items():
                 card_widget.configure(highlightbackground=ACCENT2 if n==name else LINE)
             apply_btn.configure(state="disabled" if name==self.theme_name else "normal")
         def apply_choice():
             name=chosen.get()
             if name==self.theme_name:win.destroy();return
-            if self.audio and not messagebox.askyesno("Cambiar tema","Se detendrá el visualizador musical para cambiar el tema. ¿Continuar?",parent=win):return
+            if self.audio and not messagebox.askyesno(tr("Cambiar tema"),tr("Se detendrá el visualizador musical para cambiar el tema. ¿Continuar?"),parent=win):return
             win.destroy();self.set_theme(name)
         apply_btn=button(footer,"Aplicar tema",apply_choice,"accent");apply_btn.pack(side="right")
         button(footer,"Cancelar",win.destroy).pack(side="right",padx=(0,8))
@@ -1267,7 +1598,7 @@ class Studio:
             preview.create_rectangle(151,46,184,48,fill=muted,outline="")
             preview.create_rectangle(151,54,191,59,fill=accent2,outline="")
             caption=label(frame,name,10,FG,True,bg=CARD,cursor="hand2");caption.pack(anchor="w",padx=8,pady=(0,6))
-            if name==self.theme_name:caption.configure(text=name+"  (actual)")
+            if name==self.theme_name:caption.configure(text=tr(name)+tr("  (actual)"))
             for widget in (frame,preview,caption):widget.bind("<Button-1>",lambda e,n=name:select_theme(n))
             frame.bind("<Double-Button-1>",lambda e,n=name:(select_theme(n),apply_choice()))
         select_theme(self.theme_name)
@@ -1279,8 +1610,14 @@ class Studio:
 
     def confirm_theme(self,name):
         if name==self.theme_name:return
-        if self.audio and not messagebox.askyesno("Cambiar tema","Se detendrá el visualizador musical. ¿Continuar?",parent=self.root):return
+        if self.audio and not messagebox.askyesno(tr("Cambiar tema"),tr("Se detendrá el visualizador musical. ¿Continuar?"),parent=self.root):return
         self.set_theme(name)
+
+    def set_language(self,code):
+        if code not in LANGUAGES or code==self.language:return
+        if self.mode.get()=="Música" and not messagebox.askyesno(tr("Cambiar idioma"),tr("Se detendrá el visualizador musical para cambiar el idioma. ¿Continuar?"),parent=self.root):return
+        self.language=code
+        self.close(restart=True)
 
     def set_theme(self,name):
         if name not in THEMES or name==self.theme_name:return
@@ -1288,23 +1625,83 @@ class Studio:
 
     # ───────────────────────────── ciclo de vida ─────────────────────────────
     def close(self,restart=False):
-        if self.audio:self.audio.stop()
+        keep=not restart and not self.demo and self.lease is not None and self.mode.get()=="Música" and self.keep_audio.get()
+        profile=self.profile()
+        if self.audio:self.audio.stop();self.audio=None
         self.save();self.executor.shutdown(wait=True,cancel_futures=True);self.link.close()
-        if restart:os.execv(sys.executable,[sys.executable]+sys.argv)
+        if keep:
+            try:launch_background(self.lease,profile)
+            except Exception as exc:
+                if self.lease.fd is None:
+                    messagebox.showerror(tr("Música"),tr("Error en segundo plano: ")+tr_error(exc),parent=self.root)
+                    self.root.destroy();return
+                self.executor=concurrent.futures.ThreadPoolExecutor(max_workers=1)
+                self.future=None;self.pending=False;self.stop_audio(False)
+                self.set_status("Error en segundo plano: "+str(exc))
+                messagebox.showerror(tr("Música"),tr("Error en segundo plano: ")+tr_error(exc),parent=self.root)
+                return
+        if self.lease:
+            if not keep:self.lease.write({"role":"stopped","reason":"gui-exit"})
+            self.lease.close()
+        if restart:
+            if WINDOWS or getattr(sys,"frozen",False):
+                env=os.environ.copy();env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
+                try:subprocess.Popen(app_command(*sys.argv[1:]),env=env)
+                except OSError as exc:messagebox.showerror(tr("Error"),str(exc),parent=self.root)
+            else:os.execv(sys.executable,[sys.executable]+sys.argv)
         self.root.destroy()
+
+    def resume_music(self):
+        try:
+            self.apply_profile(self.resume_profile);self.sync_ui();self.show_page("Música")
+            self.start_audio()
+        except (ValueError,TypeError,KeyError) as exc:self.set_status(str(exc))
 
     def run(self):
         self.root.protocol("WM_DELETE_WINDOW",self.close)
-        self.root.after(2,self.tick);self.root.after(300,self.connect)
+        self.root.after(2,self.tick)
+        if self.resume_profile is not None:self.root.after(300,self.resume_music)
+        else:self.root.after(300,self.connect)
         self.root.mainloop()
 
 def main():
-    p=argparse.ArgumentParser(description="FuryRGB TS61: iluminación del FuryCube RFG61")
-    p.add_argument("command",nargs="?",choices=["gui","udev-rule"],default="gui")
-    p.add_argument("--demo",action="store_true",help="Simula el teclado (para probar la interfaz sin hardware)")
+    i18n.set_language(saved_language(CONFIG))
+    p=argparse.ArgumentParser(description=tr("FuryRGB TS61: iluminación del FuryCube RFG61"))
+    p.add_argument("command",nargs="?",choices=["gui","udev-rule","music-status","music-stop","music-worker","device-info"],default="gui")
+    p.add_argument("--demo",action="store_true",help=tr("Simula el teclado (para probar la interfaz sin hardware)"))
+    p.add_argument("--lease-fd",type=int,help=argparse.SUPPRESS)
+    p.add_argument("--token",help=argparse.SUPPRESS)
     a=p.parse_args()
-    if a.command=="udev-rule":print(UDEV);return
-    if tk is None:sys.exit("Falta tkinter (en Arch/CachyOS: sudo pacman -S tk)")
-    theme=saved_theme();apply_theme(theme);Studio(a.demo,theme).run()
+    if a.command=="udev-rule":
+        if WINDOWS:sys.exit("Windows uses the built-in HID driver; udev is Linux-only.")
+        print(UDEV);return
+    if a.command=="device-info":
+        if WINDOWS:
+            try:
+                import hid
+                from windows_backend import vendor_interfaces
+                found=vendor_interfaces(hid)
+                print(f"FuryCube TS61/RFG61 (0603:0061), compatible vendor HID interfaces: {len(found)}")
+                for device in found:print(f"Usage {device['usage_page']:04x}:{device['usage']:04x}; interface {device.get('interface_number',-1)}")
+            except ImportError:sys.exit(tr("Falta hidapi. Instala requirements-windows.txt."))
+        else:
+            try:print(f"FuryCube TS61/RFG61 (0603:0061): {discover()}")
+            except RuntimeError as exc:print(tr_error(exc))
+        return
+    if a.command in ("music-status","music-stop"):
+        try:return background_command(a.command)
+        except (OSError,ValueError,RuntimeError) as exc:sys.exit(tr_error(exc))
+    if a.command=="music-worker":
+        if (not WINDOWS and a.lease_fd is None) or a.token is None:p.error("Internal worker requires a valid lease")
+        return run_background_worker(a.lease_fd,a.token)
+    if tk is None:sys.exit(tr("Falta tkinter. Instala Python con Tcl/Tk.") if WINDOWS else tr("Falta tkinter (en Arch/CachyOS: sudo pacman -S tk)"))
+    if a.demo:
+        theme=saved_theme();apply_theme(theme);Studio(True,theme).run();return
+    lease=PlaybackLease()
+    try:
+        resume=enter_gui(lease)
+        theme=saved_theme();apply_theme(theme);Studio(False,theme,lease,resume).run()
+    except (OSError,ValueError,RuntimeError) as exc:sys.exit(tr_error(exc))
+    finally:lease.close()
 
-if __name__=="__main__":main()
+if __name__=="__main__":sys.exit(main())

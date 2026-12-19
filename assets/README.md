@@ -1,3 +1,3 @@
-# Logo de FuryRGB TS61
+# FuryRGB TS61 logo
 
-El archivo logo.png es el logo original proporcionado por el usuario, incluido sin modificar. Se utiliza en la cabecera y como icono de ventana.
+The original PNG was provided by the project maintainer and is included unchanged. The application uses it in the header and as its window icon.

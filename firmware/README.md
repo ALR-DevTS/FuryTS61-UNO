@@ -1,45 +1,45 @@
-# Firmware experimental — RFG61 (Stage 2 Hotfix)
+# Experimental firmware — RFG61 Stage 2 Hotfix
 
-**No es parte de la instalación normal.** Estas herramientas son para investigar una sola revisión de RFG61. El parche y la comunicación RGB individual se comprobaron en una unidad, pero no se ha confirmado un método de recuperación física. Si falla el arranque y DFU deja de estar accesible, el teclado podría quedar inutilizable. Una copia de seguridad no garantiza recuperación.
+**Not part of ordinary app installation.** These tools investigate one particular RFG61 revision. The final patch and per-key lighting were demonstrated on one unit. A physical recovery method is not confirmed; if the keyboard cannot boot or enter DFU, it may become unusable. Backups do not guarantee recovery.
 
-Si ya tienes el hotfix funcionando, **no repitas las etapas**. Usa la aplicación de la raíz.
+If the hotfix already works on your device, **do not repeat these stages**.
 
-## Revisión estudiada
+## Exact reference revision
 
-- USB normal: `0603:0061`; bootloader: `342d:dfa3`.
+- Normal USB ID: `0603:0061`; bootloader ID: `342d:dfa3`.
 - DFU 0.4, MCU ID `0x300029b5`, flash 32768 bytes, SRAM 4096 bytes.
-- SHA-256 del respaldo original de referencia:
+- Reference stock backup SHA-256:
   `697efca7cdc85498ef52d165ecd172d906757434ec3eb13604ae5019ce33299a`.
-- SHA-256 del resultado final (Hotfix 0.2):
+- Final Hotfix 0.2 SHA-256:
   `9f3b3efc74b65c25e282426302422ac858699984f496a67c79a9eb5b9cca78ed`.
 
-La coincidencia del VID/PID no es suficiente. Los instaladores requieren dos respaldos iguales con el SHA-256 original exacto, verifican la identidad DFU y comparan el contenido de flash previo. No modifiques estas comprobaciones para forzar una revisión diferente. Los scripts no incluyen el firmware original.
+Matching VID/PID is not enough. The installers require two identical backups with the exact expected original SHA-256, check DFU identity and compare existing flash content. Never disable the checks to force a different revision. Stock firmware is not included.
 
-## Antes de modificar
+## Before modifying anything
 
-- Lee toda la guía; no empieces si no puedes aceptar la pérdida del teclado.
-- Usa otro teclado para escribir, una conexión USB estable y alimentación estable. No uses un hub dudoso.
-- Guarda los respaldos fuera del repositorio, preferiblemente en otro medio de almacenamiento.
-- No uses programas de actualización genéricos ni hagas borrados completos.
+- Read the complete guide. Do not proceed unless you accept the possibility of losing use of the keyboard.
+- Use a second keyboard, stable USB connection and stable power.
+- Store private backup copies outside the repository and preferably on separate storage.
+- Do not use generic updaters or perform a full chip erase.
 
-En CachyOS/Arch instala:
+CachyOS / Arch:
 
 ```bash
 sudo pacman -S --needed python-pyusb libusb usbutils
 ```
 
-Desde la raíz del repositorio (con el RFG61 en modo normal y seleccionado por la interfaz HID exacta):
+From the repository root, with exactly one RFG61 in normal mode:
 
 ```bash
 sudo python3 firmware/enter_dfu.py
 lsusb -d 342d:dfa3
 ```
 
-La orden DFU fue comprobada en la unidad de referencia. Si no aparece el bootloader o el dispositivo no coincide, detente.
+The DFU request was verified on the reference unit. Stop if the bootloader does not appear or the identity differs.
 
-## Respaldos y validación de solo lectura
+## Read-only backups and validation
 
-Con DFU activo y una sola unidad DFU conectada:
+With DFU active and exactly one DFU device connected:
 
 ```bash
 sudo python3 firmware/stage1/backup.py ~/RFG61-backup
@@ -47,42 +47,50 @@ sha256sum ~/RFG61-backup/RFG61-original.bin ~/RFG61-backup/RFG61-second.bin
 sudo python3 firmware/stage1/preflight.py ~/RFG61-backup/RFG61-original.bin ~/RFG61-backup/RFG61-second.bin
 ```
 
-El primer script realiza dos lecturas independientes sin modificar flash. La comprobación exige coincidencia exacta con la revisión de referencia. Si hay error o hashes distintos, **no continúes**. No publiques los archivos de respaldo.
+The script reads two independent copies without writing flash. Both must match the reference hash. **Do not proceed** on any mismatch or other error. Never publish backups.
 
-## Instalación experimental por etapas
+## Experimental stages
 
-Las tres etapas se conservan tal como se usaron en el desarrollo. Cada instalador de escritura requiere confirmación manual, verifica cada página y toda la imagen final, y deja la unidad en DFU. No desconectes durante escritura ni reinicies después de un error.
+The installers require explicit manual confirmation, verify each page and the complete image and leave DFU active. Do not disconnect while writing or reset after an error. The original installers use their historical Spanish confirmation phrases below; enter the exact phrase printed by the installer.
 
-1. Desde el firmware original validado y en DFU:
+1. From the verified stock firmware, in DFU:
+
    ```bash
    sudo python3 firmware/stage1/flash_stage1.py ~/RFG61-backup/RFG61-original.bin ~/RFG61-backup/RFG61-second.bin --install
    ```
-   La confirmación es `INSTALAR ETAPA 1`. Solo después de ver VERIFICACION COMPLETA, reconecta y comprueba `lsusb -d 0603:0061`. Entra otra vez a DFU con el procedimiento anterior.
 
-2. Desde Stage 1 y en DFU:
+   Confirmation: `INSTALAR ETAPA 1`. Only after `VERIFICACION COMPLETA` (full verification) reconnect and check `lsusb -d 0603:0061`. Enter DFU again.
+
+2. From Stage 1, in DFU:
+
    ```bash
    sudo python3 firmware/stage2/flash_stage2.py ~/RFG61-backup/RFG61-original.bin ~/RFG61-backup/RFG61-second.bin --install
    ```
-   La confirmación es `INSTALAR ETAPA 2`. **No pruebes el RGB personalizado en Stage 2 sin el hotfix**: el modo personalizado provocaba un reinicio. Tras la verificación completa, permanece en DFU para aplicar la corrección siguiente.
 
-3. Desde Stage 2 y en DFU:
+   Confirmation: `INSTALAR ETAPA 2`. **Do not try custom RGB on Stage 2 before installing the hotfix**; starting custom mode caused a reset. After full verification stay in DFU for the correction.
+
+3. From Stage 2, in DFU:
+
    ```bash
    sudo python3 firmware/hotfix/flash_fix.py ~/RFG61-backup/RFG61-original.bin ~/RFG61-backup/RFG61-second.bin --install
    ```
-   La confirmación es `APLICAR CORRECCION`. Verifica que el SHA-256 final coincida con el de arriba. Solo tras verificar completamente, reconecta y comprueba el modo normal `0603:0061`.
 
-4. Instala los permisos udev desde el [README principal](../README.md). Comprueba primero el estado, sin cambiar colores:
+   Confirmation: `APLICAR CORRECCION`. Confirm the final SHA-256 above. Only after full verification reconnect and check normal USB ID `0603:0061`.
+
+4. Install the udev permissions described in the [main README](../README.md), then query status before attempting to change lighting:
+
    ```bash
    python3 firmware/hotfix/custom_rgb.py
    ```
-   Luego abre FuryRGB Studio y prueba colores de baja intensidad.
 
-Los comandos de cada etapa sin `--install` o `--restore` muestran un plan sin escribir. Si algo falla, no repitas comandos a ciegas; conserva DFU y revisa el error.
+   Open FuryRGB TS61 and try low-brightness colors.
 
-## Retorno al firmware original
+Without `--install` or `--restore`, the stage installers show a plan without writing. If any step fails, stay in DFU and investigate the error instead of repeating random commands.
 
-Solo si DFU continúa accesible, los instaladores permiten restaurar las etapas en orden inverso: Hotfix → Stage 2 → Stage 1 → original. Usa los mismos dos archivos de respaldo, cada script desde la raíz del repositorio, con la opción `--restore` en lugar de `--install`. Verifica cada resultado antes de proceder; permanece en DFU durante la secuencia. No hay método de desbrick físico documentado para esta unidad.
+## Restore stock firmware
 
-## Pruebas sin hardware
+Only while DFU remains accessible, restore in reverse order: Hotfix → Stage 2 → Stage 1 → stock. Use the same two backups and each corresponding installer with `--restore` instead of `--install`. Verify each result before proceeding; remain in DFU throughout. No physical unbrick procedure is confirmed.
 
-Los scripts `test_flash.py` de cada etapa utilizan un dispositivo simulado. Requieren el respaldo original privado como argumento. Los `selftest.py` de Stage 1 y Stage 2 requieren Unicorn para la emulación ARM. No se incluyen imágenes generadas. Los README de las etapas son registros históricos; el hotfix final fue comprobado posteriormente por el usuario.
+## Offline tests
+
+Each stage's `test_flash.py` uses a simulated device and takes a private original backup as input. Stage 1 and Stage 2 `selftest.py` require Unicorn for ARM emulation. Generated firmware files are not included. The individual stage notes record historical development results; the final hotfix was later tested successfully by the maintainer.

@@ -1,38 +1,9 @@
-# FuryRGB Stage 2
-EXPERIMENTAL. La etapa 1 se verificó físicamente en la sesión: el firmware
-arrancó, respondió a la nueva cabecera HID y aceptó dos escrituras RGB.
-No se observó cambio de color. Esta etapa intenta suspender el renderizador
-nativo solo mientras el modo personalizado esté activo.
+# Stage 2 — experimental custom RGB
 
-Se han ensayado el código Thumb en Unicorn y la instalación/restauración
-en un dispositivo simulado. La rutina original de escritura RGB sí se ejecuta
-en emulación; los periféricos y el despacho/renderizador nativos se interceptan.
-No se ha confirmado el nuevo modo en hardware.
+Historical development stage. Stage 1 booted and accepted probe commands on the reference keyboard, but no visible color change was observed. Stage 2 attempts to suspend the stock renderer while custom mode is active. It reserves eight bytes above the application stack and adds a second hook.
 
-Esta versión reserva 8 bytes arriba de la pila de aplicación, cambia su puntero
-inicial y añade un segundo hook. Existe riesgo nuevo de que no arranque.
-No hay recuperación física confirmada; no instalar si no se acepta ese riesgo.
+The Thumb code and install/restore procedure were tested in emulation and with a simulated device. Original RGB writes run in emulation; native renderer and peripherals were intercepted. **The initial Stage 2 custom mode reset the hardware; the hotfix is required.**
 
-Con el teclado en DFU después de entrar usando la etapa 1:
-    sudo python flash_stage2.py ~/RFG61-original.bin ~/RFG61-second.bin --install
+The installer writes four checked pages, preserves the bootloader and configuration blocks and does not automatically reboot. Its explicit install confirmation is `INSTALAR ETAPA 2`. Restoration returns to Stage 1, not directly to stock. Do not test custom mode until the final hotfix is verified.
 
-La confirmación es INSTALAR ETAPA 2. Los cuatro bloques se verifican después de
-cada borrado/programación. No se toca el bloque del bootloader ni los bloques
-de configuración. No se solicita reinicio automáticamente.
-Si hay error, mantener el teclado conectado y en DFU.
-
-Con acceso a DFU, --restore vuelve a Stage 1 (no a firmware original).
-El instalador de Stage 1 permite volver de Stage 1 al firmware original.
-
-Tras éxito y reconexión con el ID normal 0603:0061:
-    sudo python custom_rgb.py
-    sudo python custom_rgb.py --test
-
-Con iluminación normal encendida, el test limpia el búfer durante un segundo y
-solicita un patrón alterno rojo/azul de 32/255 en las 116 posiciones internas.
-Se desconoce la asignación física de posiciones y canales. No presupone que
-existen 116 LEDs. No escribe perfiles en flash.
-    sudo python custom_rgb.py --exit
-
-La salida devuelve el control al modo original, y también se prevé salir si
-cambia la primera palabra de la configuración de iluminación.
+Use the [main experimental firmware guide](../README.md). No confirmed physical recovery method is available.

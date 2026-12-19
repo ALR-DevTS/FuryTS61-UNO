@@ -4,12 +4,19 @@ permissions:
   contents: read
 jobs:
   unit:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m py_compile furyrgb.py
+          architecture: 'x64'
+      - run: python -m py_compile furyrgb.py i18n.py windows_backend.py test_background.py test_windows_backend.py
       - run: python test_studio.py
       - run: python test_themes.py
+      - run: python test_i18n.py
+      - run: python test_background.py
+      - run: python test_windows_backend.py
