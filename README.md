@@ -116,3 +116,4 @@ La primera prueba usa un dispositivo simulado y verifica el mapa, el escalado de
 - `firmware/`: herramientas experimentales y documentación de mantenimiento, separadas de la app.
 
 No se distribuyen imágenes del firmware propietario ni respaldos de dispositivos. Cada usuario debe conservar sus propias copias privadas. No se ha seleccionado una licencia de redistribución para el código del proyecto.
+*VIBE CODED*  
