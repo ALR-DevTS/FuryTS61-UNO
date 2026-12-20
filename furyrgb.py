@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FuryRGB TS61 4.0 for the FuryCube RFG61 with the Stage 2 hotfix.
+"""FuryTS61 UNO 4.7 for the FuryCube RFG61 with the Stage 2 hotfix.
 No firmware operations: runtime HID lighting only."""
 import random
 import argparse, array, colorsys, concurrent.futures, json, math, os, select
@@ -16,7 +16,15 @@ from color_wheel import choose_color, stroke_points
 from ui_assets import ASSETS, register_fonts, ui_family
 from i18n import tr, tr_error, LANGUAGES, saved_language
 
-VERSION="4.0"
+VERSION="4.7"
+import hardware_setup as hw
+import diagnostics as diag
+import review_features as review
+import startup_setup
+import key_sounds
+import queue
+from macro_studio import MacroRunner, DemoKeyboard, macro_settings, DEFAULT as MACRO_DEFAULT
+from smoothing import RGBSmoother
 from reactive import GAME_STYLES, FNF_STYLES, FNF_KEYS, FNF_COLORS, FNF_IDLE, Reactive, new_input
 from song_colors import SOURCES, SongPalette, energy_palette_levels
 from now_playing import NowPlaying
@@ -25,8 +33,15 @@ AUDIO_DEFAULTS=("#2678ff","#45ff26","#ff4926","#8053ff")
 MAGIC=bytes.fromhex("86 54 53 02")
 DESCRIPTOR=bytes.fromhex("06 00 ff 09 01 a1 01 15 00 26 ff 00 75 08 95 40 09 01 81 02 95 40 09 01 91 02 95 40 09 01 b1 02 c0")
 SLOTS=116
-# Candidate serpentine map; physical position not yet calibrated on this board.
-DEFAULT_MAP=list(bytes.fromhex("2f 30 31 32 33 34 35 36 37 38 39 3a 3b 3c 2e 2d 2c 2b 2a 29 28 27 26 25 24 23 22 21 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f 20 10 0f 0e 0d 0c 0b 0a 09 08 07 06 05 13 12 11 00 01 02 03 04"))
+# Original firmware table at file offset 0x5554. Preserve the nine holes.
+LED_MATRIX=tuple(tuple(bytes.fromhex(row)) for row in (
+    "2f 30 31 32 33 34 35 36 37 38 39 3a 3b 3c",
+    "2e 2d 2c 2b 2a 29 28 27 26 25 24 23 22 21",
+    "14 15 16 17 18 19 1a 1b 1c 1d 1e 1f ff 20",
+    "10 ff 0f 0e 0d 0c 0b 0a 09 08 07 06 05 ff",
+    "13 12 11 ff ff ff 00 ff ff 01 02 03 04 ff",
+))
+DEFAULT_MAP=[slot for row in LED_MATRIX for slot in row if slot!=0xff]
 ROWS=[
  [(k,1) for k in ["Esc","1","2","3","4","5","6","7","8","9","0","-","="]]+[("Backspace",2)],
  [("Tab",1.5)]+[(k,1) for k in "Q W E R T Y U I O P [ ]".split()]+[("\\",1.5)],
@@ -36,9 +51,41 @@ ROWS=[
 ]
 KEYS=[(r,c,label,width) for r,row in enumerate(ROWS) for c,(label,width) in enumerate(row)]
 assert len(KEYS)==len(DEFAULT_MAP)==61
+
+def fnf_key_name(i):
+    name=KEYS[i][2]
+    if name in ("Ctrl","Shift","Alt"):
+        matches=[j for j,k in enumerate(KEYS) if k[2]==name]
+        if len(matches)>1:name+=" L" if i==matches[0] else " R"
+    return name
+
+def resolve_fnf_key(text):
+    """Resolve typed physical key labels, never record keyboard input."""
+    value=" ".join(text.strip().casefold().split())
+    if text==" ":value="space"
+    aliases={
+        "escape":"esc","spacebar":"space","espacio":"space","espaço":"space",
+        "return":"enter","intro":"enter","caps lock":"caps","capslock":"caps",
+        "retroceso":"backspace","windows":"win","super":"win",
+        "control":"ctrl l","minus":"-","equal":"=","comma":",",
+        "period":".","slash":"/","semicolon":";","apostrophe":"'","backslash":"\\",
+        "left bracket":"[","right bracket":"]",
+    }
+    for mod in ("ctrl","shift","alt"):
+        aliases[mod]=mod+" l"
+        for side,short in (("left","l"),("right","r"),("izquierda","l"),("derecha","r"),("esquerda","l"),("direita","r")):
+            aliases[side+" "+mod]=mod+" "+short
+            aliases[mod+" "+side]=mod+" "+short
+        for short in ("l","r"):aliases[mod+"_"+short]=mod+" "+short
+    value=aliases.get(value,value)
+    for i,k in enumerate(KEYS):
+        if k[2]!="Fn" and fnf_key_name(i).casefold()==value:return i
+    raise ValueError(text)
+
+
 CONFIG=(Path(os.environ.get("LOCALAPPDATA",str(Path.home()/"AppData"/"Local")))/"FuryRGB"/"studio.json"
         if WINDOWS else Path(os.environ.get("XDG_CONFIG_HOME",str(Path.home()/".config")))/"furyrgb"/"studio.json")
-UDEV='SUBSYSTEM=="hidraw", KERNELS=="0003:0603:0061.*", IMPORT{builtin}="usb_id"\nSUBSYSTEM=="hidraw", ENV{ID_VENDOR_ID}=="0603", ENV{ID_MODEL_ID}=="0061", ENV{ID_USB_INTERFACE_NUM}=="02", TAG+="uaccess"\nSUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="0603", ATTRS{idProduct}=="0061", ENV{ID_INPUT_KEYBOARD}=="1", TAG+="uaccess"'
+UDEV="\n".join(hw.UDEV_BASE)
 
 def discover():
     nodes=[]
@@ -51,7 +98,7 @@ def discover():
     return Path("/dev")/nodes[0].name
 
 def color(s):
-    if not isinstance(s,str) or len(s)!=7 or s[0]!="#":raise ValueError("Color inválido")
+    if not isinstance(s,str) or len(s)!=7 or s[0]!="#" or any(c not in "0123456789abcdefABCDEF" for c in s[1:]):raise ValueError("Color inválido")
     return tuple(bytes.fromhex(s[1:]))
 
 def hexcolor(rgb):return "#%02x%02x%02x"%tuple(rgb)
@@ -316,25 +363,49 @@ class HID:
         return self
     def __exit__(self,*_):os.close(self.fd)
     def exchange(self,body,expected):
+        diag.hid_tx(body)
         pkt=(b"\0"+body).ljust(65,b"\0")
         if len(pkt)!=65 or os.write(self.fd,pkt)!=65:raise RuntimeError("Envío HID incompleto")
         if not select.select([self.fd],[],[],1.5)[0]:raise RuntimeError("Sin respuesta del teclado")
         r=os.read(self.fd,64)
         if len(r)!=64 or not r.startswith(expected):raise RuntimeError("Respuesta HID inesperada: "+r[:12].hex(" "))
+        diag.record("HID RX · 64 bytes · OK")
         return r
+    def probe_firmware(self):
+        self._firmware_report=hw.probe(self)
+        if self._firmware_report.custom and self._firmware_report.active:self._custom_owned=True
+        diag.record("Firmware capability: "+self._firmware_report.mode)
+        return self._firmware_report
+    def require_custom(self):
+        report=getattr(self,"_firmware_report",None) or self.probe_firmware()
+        if not report.custom:raise RuntimeError(report.message)
+        return report
     def custom(self,op,extra=b""):
-        if op not in (0,1,2,3,4):raise ValueError("Operación no autorizada")
-        r=self.exchange(MAGIC+bytes([op])+extra,MAGIC)
+        if type(op) is not int or not 0<=op<=255:diag.reject()
+        body=MAGIC+bytes([op])+extra
+        if diag.command_kind(body) is None:diag.hid_tx(body) # raises before USB, records only alert
+        if op!=0:self.require_custom()
+        if op in (1,2,3):self._custom_owned=True
+        r=self.exchange(body,MAGIC)
         if r[4]!=0 or r[6:8]!=bytes([19,116]):raise RuntimeError("Modo personalizado rechazado: "+r[:8].hex(" "))
+        if op==4:
+            if r[5]:raise RuntimeError("Custom exit not acknowledged")
+            self._custom_owned=False
         return bool(r[5])
     def native(self,op,val=0):
         if not ((op==1 and val==0) or (op==2 and val in (0,1)) or (op==3 and 1<=val<=20)):
-            raise ValueError("Operación nativa no autorizada")
+            diag.reject()
+        if op!=1:
+            report=getattr(self,"_firmware_report",None) or self.probe_firmware()
+            if not report.native:raise RuntimeError(report.message)
         return self.exchange(bytes([0x85,op,val]),bytes([0x85,op]))
     def send_frame(self,frame,previous=None):
         if len(frame)!=SLOTS*3:raise ValueError("Frame incorrecto")
-        if previous is None and not self.custom(0):
-            if not self.native(1)[2]:self.native(2,1)
+        fresh=getattr(self,"_firmware_report",None) is None
+        report=self.require_custom()
+        if fresh:previous=None
+        if previous is None and not (report.active if fresh else self.custom(0)):
+            if not self.native(1)[2]:raise RuntimeError("Enciende la iluminación desde el teclado antes de iniciar RGB.")
             if not self.custom(1):raise RuntimeError("No se activó el modo personalizado")
             previous=None
         blocks=changed_blocks(frame,previous)
@@ -344,6 +415,14 @@ class HID:
                 raise RuntimeError("El teclado salió del modo personalizado")
         if not self.custom(3):raise RuntimeError("No se confirmó el frame")
     def exit_custom(self):self.custom(4)
+    def release_custom(self):
+        if getattr(self,"_custom_owned",False):self.exit_custom()
+    def restore_native(self):
+        r=getattr(self,"_firmware_report",None) or self.probe_firmware()
+        if not r.native:raise RuntimeError(r.message)
+        if r.custom:self.exit_custom()
+    def native_effect(self,n):
+        self.restore_native();self.native(3,n)
 
 class Demo:
     def __enter__(self):return self
@@ -352,6 +431,10 @@ class Demo:
     def native(self,op,val=0):return bytes([0x85,op,1,val])+bytes(60)
     def send_frame(self,frame,previous=None):assert len(frame)==348
     def exit_custom(self):pass
+    def release_custom(self):pass
+    def probe_firmware(self):return hw.Report("demo",True)
+    def restore_native(self):pass
+    def native_effect(self,n):self.native(3,n)
 
 class AudioMonitor:
     """Read only the default output monitor, never the microphone."""
@@ -359,11 +442,14 @@ class AudioMonitor:
     def start(self):
         if not shutil.which("pactl") or not shutil.which("parec"):
             raise RuntimeError("Faltan pactl/parec (instala libpulse).")
+        diag.record("RUN pactl get-default-sink")
         sink=subprocess.check_output(["pactl","get-default-sink"],text=True,timeout=3).strip()
         monitor=sink+".monitor"
+        diag.record("RUN pactl list short sources")
         sources=subprocess.check_output(["pactl","list","short","sources"],text=True,timeout=3)
         if not any(len(line.split())>1 and line.split()[1]==monitor for line in sources.splitlines()):
             raise RuntimeError("No se encontró el monitor de la salida de audio.")
+        diag.record("RUN parec (default audio output, PCM)")
         self.proc=subprocess.Popen(["parec","--raw","--format=s16le","--rate=16000","--channels=1","--latency-msec=20","--process-time-msec=10","--device="+monitor],
                                     stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
         self.reader=threading.Thread(target=self.read,daemon=True);self.reader.start()
@@ -430,7 +516,12 @@ class Link:
                 dev=self.factory();dev.__enter__();self.dev=dev
             return fn(self.dev)
         except Exception:
-            self.close();raise
+            self.release();self.close();raise
+    def release(self):
+        if self.dev is not None:
+            try:self.dev.release_custom();return True
+            except Exception:diag.record("Custom exit not acknowledged");return False
+        return True
     def close(self):
         dev,self.dev=self.dev,None
         if dev is not None:
@@ -555,13 +646,31 @@ def validate_music_profile(obj):
     # Copy and validate existing profile data before sending any HID commands.
     if not isinstance(obj,dict):raise ValueError("Perfil inválido")
     obj=dict(obj)
+    allowed={"version","calibrated_map","map","colors","brightness","audio_fps","audio_colors","audio_source","game_style","game_colors","game_duration","game_ambient","game_source","fnf_keys","fnf_colors","fnf_idle","audio_style","sensitivity","speed","music_smooth","game_smooth","auto_cycle","cycle_secs","background_audio","background_game","theme","theme_revision","language","media_read","media_art","fnf_offset","resume_mode",*MACRO_DEFAULT}
+    if set(obj)-allowed:raise ValueError("Unknown profile fields")
+    if type(obj.get("version",1)) is not int or obj.get("version",1)!=1:raise ValueError("Unsupported profile version")
+    if any(type(obj.get(k,True)) is not bool for k in ("media_read","media_art")):raise ValueError("Invalid privacy setting")
+    offset=obj.get("fnf_offset",0)
+    if type(offset) is not int or not 0<=offset<=review.MAX_OFFSET:raise ValueError("Invalid FNF offset")
+    obj.update(media_read=obj.get("media_read",True),media_art=obj.get("media_art",True),fnf_offset=offset)
     m,p,b=obj["map"],obj["colors"],obj["brightness"]
     if not isinstance(m,list) or not isinstance(p,list) or len(p)!=61 or type(b)is not int or not 0<=b<=100:
         raise ValueError("Perfil inválido")
     frame_for(m,p,b)
+    cm=obj.get("calibrated_map")
+    if cm is not None and (not isinstance(cm,list) or cm!=m or any(type(i) is not int for i in cm)):raise ValueError("Invalid calibrated map")
+    if "theme" in obj and (not isinstance(obj["theme"],str) or obj["theme"] not in THEMES):raise ValueError("Invalid theme")
+    if "language" in obj and (not isinstance(obj["language"],str) or obj["language"] not in LANGUAGES):raise ValueError("Invalid language")
+    if "resume_mode" in obj and obj["resume_mode"] not in ("music","gamer"):raise ValueError("Invalid mode")
+    if "theme_revision" in obj and (type(obj["theme_revision"]) is not int or not 0<=obj["theme_revision"]<=1000):raise ValueError("Invalid theme revision")
+    macro_settings(obj)
     fps=obj.get("audio_fps",30);ac=obj.get("audio_colors",list(AUDIO_DEFAULTS));ast=obj.get("audio_style","Espectro")
     sens=obj.get("sensitivity",100);spd=obj.get("speed",100);cyc=obj.get("cycle_secs",30);auto=obj.get("auto_cycle",False)
     keep=obj.get("background_audio",True);keep_game=obj.get("background_game",True)
+    music_smooth=obj.get("music_smooth",0);game_smooth=obj.get("game_smooth",0)
+    if not all(type(v)is int and 0<=v<=100 for v in (music_smooth,game_smooth)):
+        raise ValueError("Ajustes de iluminación inválidos")
+    obj.update(music_smooth=music_smooth,game_smooth=game_smooth)
     if type(fps)is not int or fps not in FPS_OPTIONS or not isinstance(ac,list) or len(ac)!=4 or ast not in STYLES:
         raise ValueError("Ajustes de audio inválidos")
     if not (type(sens)is int and 25<=sens<=300 and type(spd)is int and 25<=spd<=200 and type(cyc)is int and 5<=cyc<=120 and isinstance(auto,bool) and isinstance(keep,bool) and isinstance(keep_game,bool)):
@@ -590,6 +699,22 @@ def validate_music_profile(obj):
     return obj
 
 
+def wait_music_reconnect(lease,token,state,link,shutdown,presence=None):
+    """Wait only for an already requested music session after confirmed unplug."""
+    presence=presence or startup_setup.device_present
+    link.close()
+    state.update(role="waiting-device",fps=0);lease.write(state)
+    while not shutdown.is_set() and not lease.requested(token):
+        if presence() is True:
+            try:report=link.run(lambda k:k.probe_firmware())
+            except PermissionError:
+                shutdown.wait(.5);continue
+            if not report.custom:raise RuntimeError(report.message)
+            state.update(role="starting");return True
+        shutdown.wait(.25)
+    return False
+
+
 def background_loop(lease,token,profile,monitor,link,shutdown,mode="music",key_input=None):
     """Run the same frame generator and differential HID transport without Tk."""
     profile=validate_music_profile(profile)
@@ -597,8 +722,8 @@ def background_loop(lease,token,profile,monitor,link,shutdown,mode="music",key_i
     is_game=mode=="gamer"
     state={"role":"starting","token":token,"profile":profile,"mode":mode}
     reason=None;previous=None;count=0;last_report=time.monotonic()
-    cycle=last_report+profile["cycle_secs"];period=1/profile["audio_fps"]
-    song=SongPalette()
+    cycle=last_report+profile["cycle_secs"];period=1/profile["audio_fps"];next_presence=last_report+1
+    song=SongPalette(artwork_enabled=profile["media_read"] and profile["media_art"]);smoother=RGBSmoother();offset=review.AudioOffset()
     audio_active=False;audio_attempted=False;engine=None
     try:
         if is_game:
@@ -626,11 +751,18 @@ def background_loop(lease,token,profile,monitor,link,shutdown,mode="music",key_i
                 if not is_game:raise RuntimeError(monitor.error)
                 monitor.stop();audio_active=False
             now=time.monotonic()
+            if not is_game and now>=next_presence:
+                next_presence=now+1
+                # Only real transport sessions use hardware presence; demo/mock links do not.
+                if isinstance(link,Link) and startup_setup.device_present() is False:
+                    previous=None;count=0
+                    wait_music_reconnect(lease,token,state,link,shutdown);continue
             if is_game:
                 for index,t in key_input.drain():engine.press(index,t)
                 if key_input.error:raise RuntimeError(key_input.error)
                 now=time.monotonic()
                 levels=monitor.levels if audio_active else (0,0,0)
+                if profile["game_style"] in FNF_STYLES:levels=offset.apply(levels,now,profile["fnf_offset"])
                 manual=profile["fnf_colors"] if profile["game_style"] in FNF_STYLES else profile["game_colors"]*2
                 auto=song.colors(getattr(monitor,"color_levels",levels) if audio_active else levels,manual) if profile["game_source"]!="Manual" else None
                 colors=engine.render(now,profile["game_style"],*profile["game_colors"],profile["game_duration"]/1000,profile["colors"],profile["game_ambient"],
@@ -643,9 +775,15 @@ def background_loop(lease,token,profile,monitor,link,shutdown,mode="music",key_i
                 levels=tuple(min(1,v*profile["sensitivity"]/100) for v in monitor.levels)
                 palette=song.colors(getattr(monitor,"color_levels",levels),profile["audio_colors"])
                 colors=audio_palette(levels,profile["audio_style"],palette,now*profile["speed"]/100,profile["audio_source"]!="Manual")
+            colors=smoother.apply(colors,profile["game_smooth"] if is_game else profile["music_smooth"],now,immediate_attack=is_game)
             frame=frame_for(profile["map"],colors,profile["brightness"])
             if frame!=previous:
-                link.run(lambda k:k.send_frame(frame,previous))
+                try:link.run(lambda k:k.send_frame(frame,previous))
+                except Exception:
+                    if is_game or startup_setup.device_present() is not False:raise
+                    previous=None;count=0
+                    wait_music_reconnect(lease,token,state,link,shutdown)
+                    continue
                 previous=frame;count+=1
             if state["role"]=="starting" or now-last_report>=1:
                 state.update(role="background",fps=round(count/max(.001,now-last_report),1) if now-last_report>=1 else 0)
@@ -653,9 +791,7 @@ def background_loop(lease,token,profile,monitor,link,shutdown,mode="music",key_i
                 last_report=now;count=0
             shutdown.wait(max(0,now+period-time.monotonic()))
         reason=reason or "stop"
-        if reason=="stop" and previous is not None:
-            frame=frame_for(profile["map"],profile["colors"],profile["brightness"])
-            link.run(lambda k:k.send_frame(frame,previous))
+        if link.release() is False:raise RuntimeError("Custom exit not acknowledged")
         state.update(role="stopped",reason=reason);lease.write(state)
         return 0
     except Exception as exc:
@@ -668,7 +804,9 @@ def background_loop(lease,token,profile,monitor,link,shutdown,mode="music",key_i
         finally:
             try:
                 if audio_attempted:monitor.stop()
-            finally:link.close();lease.stop_path(token).unlink(missing_ok=True)
+            finally:
+                link.release()
+                link.close();lease.stop_path(token).unlink(missing_ok=True)
 
 
 def app_command(*arguments):
@@ -692,14 +830,52 @@ def run_background_worker(fd,token):
         shutdown=threading.Event()
         signal.signal(signal.SIGTERM,lambda *_:shutdown.set())
         signal.signal(signal.SIGINT,lambda *_:shutdown.set())
-        return background_loop(lease,token,state["profile"],AudioMonitor(),Link(HIDPersistent),shutdown,mode=state.get("mode","music"))
+        if state.get("mode")=="gamer" and not startup_setup.option(CONFIG,"gamer_allowed"):
+            lease.write(dict(role="error",token=token,error="Gamer permission not granted"));return 1
+        link=Link(HIDPersistent)
+        try:
+            report=link.run(lambda k:k.probe_firmware())
+            if not report.custom:raise RuntimeError(report.message)
+            return background_loop(lease,token,state["profile"],AudioMonitor(),link,shutdown,mode=state.get("mode","music"))
+        except Exception as exc:
+            lease.write(dict(role="error",token=token,error=str(exc)));return 1
+        finally:link.close()
     finally:
         lease.close()
 
 
+def music_session():
+    """Explicit foreground user-session music worker, suitable for systemd-run."""
+    if WINDOWS:raise RuntimeError("music-session is Linux-only")
+    if os.geteuid()==0:raise RuntimeError("Do not run UNO as root")
+    if not startup_setup.complete(CONFIG):raise RuntimeError("Complete UNO setup before starting music-session")
+    lease=PlaybackLease()
+    if not lease.acquire():raise RuntimeError("Another UNO session owns the keyboard")
+    token=uuid.uuid4().hex;shutdown=threading.Event();link=Link(HIDPersistent)
+    try:
+        profile=validate_music_profile(review.read_profile(CONFIG))
+        signal.signal(signal.SIGTERM,lambda *_:shutdown.set())
+        signal.signal(signal.SIGINT,lambda *_:shutdown.set())
+        state=dict(role="starting",token=token,profile=profile,mode="music")
+        lease.write(state)
+        # A manual service start may wait for an unplugged keyboard; no startup at login.
+        if startup_setup.device_present() is False:
+            if not wait_music_reconnect(lease,token,state,link,shutdown):
+                state.update(role="stopped",reason=lease.requested(token) or "stop");lease.write(state);return 0
+        else:
+            report=link.run(lambda k:k.probe_firmware())
+            if not report.custom:raise RuntimeError(report.message)
+        return background_loop(lease,token,profile,AudioMonitor(),link,shutdown,mode="music")
+    except Exception as exc:
+        lease.write(dict(role="error",token=token,error=str(exc)));raise
+    finally:
+        link.release();link.close();lease.stop_path(token).unlink(missing_ok=True);lease.close()
+
+
 def launch_background(lease,profile,mode="music"):
+    diag.record("Background playback handoff requested")
     if mode not in ("music","gamer"):raise ValueError("Invalid playback mode")
-    if not WINDOWS and os.geteuid()==0:raise RuntimeError("No ejecutes FuryRGB como root.")
+    if not WINDOWS and os.geteuid()==0:raise RuntimeError("No ejecutes FuryTS61 UNO como root.")
     token=uuid.uuid4().hex
     profile=validate_music_profile(profile)
     proc=None
@@ -721,7 +897,7 @@ def launch_background(lease,profile,mode="music"):
         while time.monotonic()<end:
             state=lease.read()
             if state.get("token")==token:
-                if state.get("role")=="background" and proc.poll() is None:return
+                if state.get("role") in ("background","waiting-device") and proc.poll() is None:return
                 if state.get("role")=="error":raise RuntimeError(state.get("error","Background playback failed"))
             if proc.poll() is not None:raise RuntimeError("El visualizador en segundo plano terminó.")
             time.sleep(.05)
@@ -751,8 +927,8 @@ def enter_gui(lease):
         lease.write({"role":"gui"})
         return None
     state=lease.read()
-    if state.get("role") not in ("starting","background"):
-        raise RuntimeError("FuryRGB ya está abierto.")
+    if state.get("role") not in ("starting","background","waiting-device"):
+        raise RuntimeError("FuryTS61 UNO ya está abierto.")
     token=state["token"]
     lease.request(token,"resume")
     if not lease.wait_for_lease():raise RuntimeError("El visualizador en segundo plano no respondió.")
@@ -774,10 +950,11 @@ def background_command(command):
             else:print(tr("No hay visualizador en segundo plano."))
             return 0
         state=lease.read()
-        if state.get("role") not in ("starting","background"):
-            print(tr("FuryRGB está abierto; utiliza el botón Detener."))
+        if state.get("role") not in ("starting","background","waiting-device"):
+            print(tr("FuryTS61 UNO está abierto; utiliza el botón Detener."))
             return 0
         if command=="music-status":
+            if state.get("role")=="waiting-device":print(tr("Esperando que se reconecte el TS61…"));return 0
             profile=state.get("profile",{})
             gamer=state.get("mode")=="gamer"
             print(tr("Gamer en segundo plano: {effect} · {fps} FPS" if gamer else "Visualizador en segundo plano: {effect} · {fps} FPS",effect=tr(profile.get("game_style" if gamer else "audio_style","")),fps=state.get("fps",0)))
@@ -900,7 +1077,7 @@ def card(p,title):
     return outer,inner,head
 
 class Studio:
-    PAGES=("Inicio","Iluminación","Música","Gamer","Efectos nativos","Calibración")
+    PAGES=("Inicio","Iluminación","Música","Gamer","Macros y AFK","Efectos nativos","Calibración")
     EDITOR_PAGES=PAGES[1:]
     TOOLS=(("brush","Pincel","B"),("erase","Borrador","E"),("pick","Cuentagotas","I"),("fill","Relleno","G"),("select","Selección","S"),("gradient","Degradado","D"))
     CURSORS={"brush":"pencil","erase":"circle","pick":"target","fill":"spraycan","select":"arrow","gradient":"crosshair"}
@@ -921,12 +1098,12 @@ class Studio:
             for font_name in ("TkDefaultFont","TkTextFont","TkMenuFont","TkHeadingFont","TkCaptionFont","TkSmallCaptionFont","TkIconFont","TkTooltipFont"):
                 try:tkfont.nametofont(font_name,root=root).configure(family=DISPLAY_FAMILY)
                 except tk.TclError:pass
-        root.title(f"FuryRGB TS61 {VERSION}");root.geometry("1280x740");root.minsize(1120,660);root.configure(bg=BG)
+        root.title(f"FuryTS61 UNO {VERSION}"+(" · "+tr("Windows experimental, sin probar en hardware") if WINDOWS else ""));root.geometry("1280x740");root.minsize(1120,660);root.configure(bg=BG)
         root.option_add("*Font",(DISPLAY_FAMILY,10))
         for opt,val in (("background",CARD2),("foreground",FG),("selectBackground",ACCENT),("selectForeground",contrast_text(ACCENT))):
             root.option_add("*TCombobox*Listbox."+opt,val)
         self.init_state();self.init_styles();self.build_menu();self.build_header();self.build_statusbar();self.build_body();self.bind_keys()
-        try:self.apply_profile(json.loads(CONFIG.read_text()))
+        try:self.apply_profile(review.read_profile(CONFIG))
         except (OSError,ValueError,KeyError,TypeError):pass
         self.sync_ui();self.show_page("Inicio");self.set_brush(self.brush.get());self.set_brush2(self.brush2.get())
 
@@ -942,12 +1119,29 @@ class Studio:
         self.grad_name=tk.StringVar(value="Arcoíris");self.grad_dir=tk.StringVar(value="Horizontal")
         self.raw=tk.IntVar(value=self.mapping[0]);self.show_idx=tk.BooleanVar(value=False)
         self.sel_text=tk.StringVar();self.status=tk.StringVar(value=tr("Modo demostración" if self.demo else "Listo para conectar"))
+        self.sound_session=key_sounds.Session(input_factory=new_input)
+        self.sound_choice=tk.StringVar(value=key_sounds.PRESETS[0]);self.sound_volume=tk.IntVar(value=20)
+        self.sound_state=tk.StringVar(value=tr("Sonidos desactivados"));self.sound_loading=False
         self.mode=tk.StringVar(value="Editor");self.mode_display=tk.StringVar(value=tr("Editor"));self.pill=tk.StringVar(value=tr("○  Sin conexión"))
         self.mode.trace_add("write",lambda *_:self.mode_display.set(tr(self.mode.get())))
         self.style_name=tk.StringVar(value="Espectro");self.style_info=tk.StringVar()
-        self.fps=tk.StringVar(value="30");self.sens=tk.IntVar(value=100);self.speed=tk.IntVar(value=100)
+        self.last_fps="30";self.fps=tk.StringVar(value="30");self.sens=tk.IntVar(value=100);self.speed=tk.IntVar(value=100)
+        self.macro_runner=MacroRunner(DemoKeyboard) if self.demo else MacroRunner()
+        self.macro_config=MACRO_DEFAULT.copy();self.macro_guard=threading.Event();self.macro_last_active=None
+        self.macro_sequence=tk.StringVar(value=MACRO_DEFAULT["macro_sequence"])
+        self.macro_hold=tk.IntVar(value=MACRO_DEFAULT["macro_hold"])
+        self.macro_gap=tk.IntVar(value=MACRO_DEFAULT["macro_gap"])
+        self.macro_repeat=tk.BooleanVar(value=True)
+        self.macro_status=tk.StringVar(value=tr("Macro detenida"))
+        self.music_smooth=tk.IntVar(value=0);self.game_smooth=tk.IntVar(value=0);self.smoother=RGBSmoother()
         self.keep_audio=tk.BooleanVar(value=True);self.keep_game=tk.BooleanVar(value=True)
         self.audio_source=tk.StringVar(value="Manual");self.song_source_label=tk.StringVar(value="")
+        self.presence=startup_setup.Presence();self.protocol_ready=False;self.connected_at=0.0;self.previous_presence=None;self.reconnect_pending=False
+        self.firmware=hw.Report("demo" if self.demo else "unknown");self.firmware_text=tk.StringVar(value=tr(self.firmware.message))
+        self.calibrated_map=None;self.calibrating=False;self.calibration_ack=None;self.map_status=tk.StringVar(value=tr("Mapa sin calibrar"))
+        self.product_variant=tk.StringVar(value=startup_setup.appearance(CONFIG))
+        self.media_cover_data=None;self.media_cover_photo=None
+        self.media_read=tk.BooleanVar(value=True);self.media_art=tk.BooleanVar(value=True);self.fnf_offset=tk.IntVar(value=0);self.audio_offset=review.AudioOffset()
         self.media=NowPlaying();self.media_title=tk.StringVar(value=tr("Sin reproducción detectada"))
         self.media_detail=tk.StringVar(value=tr("Metadatos del reproductor"))
         self.media_status=tk.StringVar(value="—");self.next_media=0.0
@@ -961,7 +1155,7 @@ class Studio:
         self.fnf_summary=tk.StringVar(value="")
         self.auto_cycle=tk.BooleanVar(value=False);self.cycle_secs=tk.IntVar(value=30);self.audio_colors=list(AUDIO_DEFAULTS)
         self.audio_btns=[];self.recent_sw=[];self.audio=None;self.live_preview=None;self.last_sent=None
-        self.future=None;self.pending=False;self.audio_epoch=0;self.next_frame=0.0;self.next_preview=0.0
+        self.future=None;self.native_pending=None;self.pending=False;self.audio_epoch=0;self.next_frame=0.0;self.next_preview=0.0
         self.audio_count=0;self.sent_fps=None;self.audio_started=time.monotonic();self.next_cycle=0.0;self.save_job=None;self.live_job=None
         self.tool.trace_add("write",lambda *a:self.update_cursor())
         self.show_idx.trace_add("write",lambda *a:self.refresh_idx())
@@ -990,6 +1184,7 @@ class Studio:
         m.add_command(label=tr("Conectar"),command=self.connect);m.add_command(label=tr("Aplicar al teclado  (Ctrl+Enter)"),command=self.apply)
         m.add_command(label=tr("Restaurar modo nativo"),command=self.original);m.add_separator()
         m.add_command(label=tr("Restablecer mapa de LEDs"),command=self.resetmap)
+        m.add_command(label=tr("Sonidos del teclado"),command=self.sound_settings)
         m=tk.Menu(bar,**kw);bar.add_cascade(label=tr("Tema"),menu=m)
         m.add_command(label=tr("Elegir tema…"),command=self.theme_picker);m.add_separator()
         for name in THEMES:m.add_command(label=tr(name)+("  ✓" if name==self.theme_name else ""),command=lambda n=name:self.confirm_theme(n))
@@ -998,53 +1193,52 @@ class Studio:
             m.add_command(label=name+("  ✓" if code==self.language else ""),command=lambda code=code:self.set_language(code))
         m=tk.Menu(bar,**kw);bar.add_cascade(label=tr("Ayuda"),menu=m)
         m.add_command(label=tr("Atajos de teclado"),command=self.show_help)
+        m.add_command(label=tr("Reiniciar pantalla de inicio"),command=self.restart_setup)
+        m.add_command(label=tr("Aviso de riesgo"),command=lambda:messagebox.showwarning(tr("Aviso de riesgo"),startup_setup.risk_text(),parent=self.root))
+        m=tk.Menu(bar,**kw);bar.add_cascade(label=tr("Avanzado"),menu=m)
+        m.add_command(label=tr("Consola de diagnóstico"),command=lambda:diag.open_console(self.root))
+        m.add_command(label=tr("Permisos de hardware"),command=self.hardware_permissions)
+        m.add_command(label=tr("Calibración guiada"),command=self.guided_calibration)
+        m.add_separator()
+        m.add_checkbutton(label=tr("Leer canción actual"),variable=self.media_read,command=self.media_preferences)
+        m.add_checkbutton(label=tr("Portadas y caché en RAM"),variable=self.media_art,command=self.media_preferences)
+        m.add_command(label=tr("Limpiar caché de portadas"),command=self.media_preferences)
+        m.add_command(label=tr("Copiar informe de compatibilidad"),command=self.copy_compatibility)
+        m.add_command(label=tr("Medir eventos de teclado"),command=self.measure_input_rate)
+        m.add_command(label=tr("Activar servicio musical"),command=self.start_music_service)
+        m.add_command(label=tr("Desactivar servicio musical"),command=self.stop_music_service)
 
     def build_header(self):
         h=tk.Frame(self.root,bg=PANEL);h.pack(fill="x")
         left=tk.Frame(h,bg=PANEL);left.pack(side="left",padx=(16,0),pady=4)
-        # Use the supplied transparent wordmark, preserving its source PNG verbatim.
-        self.logo_image=None
+        word=tk.Frame(left,bg=PANEL);word.pack(side="left",padx=(0,6))
+        label(word,"FURYTS61",18,FG,True,bg=PANEL).pack(anchor="w")
+        line=tk.Frame(word,bg=PANEL);line.pack(fill="x")
+        label(line,"UNO",10,ACCENT2,True,bg=PANEL).pack(side="left")
+        label(line,"v"+VERSION,9,MUTED,bg=PANEL).pack(side="right")
         try:
-            path=Path(__file__).resolve().parent/"assets"/"logo.png"
-            if path.is_file():
-                self.logo_original=tk.PhotoImage(file=str(path))
-                w,h0=self.logo_original.width(),self.logo_original.height()
-                # Measured transparent margins in the supplied 1282x499 image.
-                bounds=(38,166,1215,465) if (w,h0)==(1282,499) else (0,0,w,h0)
-                bw,bh=bounds[2]-bounds[0],bounds[3]-bounds[1]
-                factor=max(1,math.ceil(max(bw/144,bh/34)))
-                self.logo_image=tk.PhotoImage()
-                self.logo_image.tk.call(self.logo_image,"copy",self.logo_original,"-from",*bounds,"-subsample",factor,factor)
-                factor_icon=max(1,math.ceil(max(bw,bh)/60))
-                small=tk.PhotoImage()
-                small.tk.call(small,"copy",self.logo_original,"-from",*bounds,"-subsample",factor_icon,factor_icon)
-                self.logo_icon=tk.PhotoImage(width=64,height=64)
-                self.logo_icon.tk.call(self.logo_icon,"copy",small,"-to",(64-small.width())//2,(64-small.height())//2)
+            from PIL import Image, ImageTk
+            with Image.open(ASSETS/"keyboard.png") as src:
+                icon=src.convert("RGBA");icon.thumbnail((64,64))
+                self.logo_icon=ImageTk.PhotoImage(icon)
                 self.root.iconphoto(True,self.logo_icon)
-        except (tk.TclError,OSError):pass
-        if self.logo_image is not None:
-            logo=tk.Canvas(left,width=156,height=41,bg="#e1e3e8",highlightthickness=0)
-            logo.pack(anchor="w");logo.create_image(78,20,image=self.logo_image)
-            label(left,"TS61  /  "+VERSION,8,MUTED,True,bg=PANEL).pack(anchor="center",pady=(1,0))
-        else:
-            logo=tk.Canvas(left,width=42,height=42,bg=PANEL,highlightthickness=0);logo.pack(side="left")
-            logo.create_polygon(21,3,38,12,21,21,4,12,fill=ACCENT2,outline="")
-            logo.create_polygon(4,12,21,21,21,40,4,31,fill=shade(ACCENT,.8),outline="")
-            logo.create_polygon(38,12,21,21,21,40,38,31,fill=shade(ACCENT,.5),outline="")
-            word=tk.Frame(left,bg=PANEL);word.pack(side="left",padx=10)
-            label(word,"FURYRGB",19,FG,True,bg=PANEL).pack(anchor="w")
-            label(word,"TS61 · STUDIO",8,MUTED,bg=PANEL).pack(anchor="w")
+        except (ImportError,OSError,tk.TclError):pass
         # Header media tile is independent of the RGB source or currently selected page.
         media=tk.Frame(h,bg=CARD,highlightbackground=LINE,highlightthickness=1)
         
         tk.Frame(media,bg=ACCENT,width=3).pack(side="left",fill="y")
         label(media,var=self.media_status,size=8,fg=ACCENT2,bold=True,bg=CARD).pack(side="right",padx=9)
+        self.media_art_frame=tk.Frame(media,bg=CARD2,width=48,height=48)
+        self.media_art_frame.pack(side="left",padx=(5,0),pady=4);self.media_art_frame.pack_propagate(False)
+        self.media_art_label=tk.Label(self.media_art_frame,text="♫",bg=CARD2,fg=MUTED,font=(DISPLAY_FAMILY,17,"bold"))
+        self.media_art_label.pack(fill="both",expand=True)
         text=tk.Frame(media,bg=CARD);text.pack(side="left",fill="both",expand=True,padx=10,pady=3)
         label(text,var=self.media_title,size=10,bold=True,bg=CARD,anchor="w",width=1).pack(fill="x")
         label(text,var=self.media_detail,size=8,fg=MUTED,bg=CARD,anchor="w",width=1).pack(fill="x")
         right=tk.Frame(h,bg=PANEL);right.pack(side="right",padx=10)
         button(right,"Conectar",self.connect,"accent",pady=6,padx=9).pack(side="right",padx=(6,0))
         button(right,"Tema",self.theme_picker,pady=6,padx=9).pack(side="right",padx=(6,0))
+        button(right,"Consola",lambda:diag.open_console(self.root),pady=6,padx=9).pack(side="right",padx=(6,0))
         self.pill_lbl=tk.Label(right,textvariable=self.pill,bg=CARD,fg=MUTED,font=(DISPLAY_FAMILY,9,"bold"),padx=7,pady=6);self.pill_lbl.pack(side="right")
         tk.Label(right,textvariable=self.mode_display,bg=CARD2,fg=ACCENT2,font=(DISPLAY_FAMILY,9,"bold"),padx=6,pady=6,width=7).pack(side="right",padx=(0,5))
         media.pack(side="left",fill="both",expand=True,padx=(18,8),pady=8)
@@ -1057,6 +1251,7 @@ class Studio:
         button(row,"APLICAR AL TECLADO",self.apply,"accent",pady=5).pack(side="right")
         button(row,"Modo nativo",self.original,"normal",pady=5).pack(side="right",padx=8)
         check(row,"Aplicar en vivo",self.live,bg=PANEL).pack(side="right",padx=8)
+        self.macro_stop_header=button(row,"■ Detener macro",self.stop_macro,"accent",pady=5)
         label(row,var=self.status,size=10,fg=ACCENT2,bg=PANEL,width=1,anchor="w").pack(side="left",fill="x",expand=True)
 
     def build_body(self):
@@ -1064,15 +1259,16 @@ class Studio:
         rail=tk.Frame(shell,bg=PANEL,width=166,highlightbackground=LINE,highlightthickness=1)
         rail.pack(side="left",fill="y",padx=(0,10));rail.pack_propagate(False)
         ident=tk.Frame(rail,bg=PANEL);ident.pack(fill="x",padx=12,pady=(15,13))
-        label(ident,"FURYRGB",17,FG,True,bg=PANEL,anchor="w").pack(fill="x")
+        label(ident,"FURYTS61",16,FG,True,bg=PANEL,anchor="w").pack(fill="x")
+        label(ident,"UNO",11,ACCENT2,True,bg=PANEL,anchor="w").pack(fill="x")
         label(ident,"CONTROL CENTER",8,ACCENT2,bold=True,bg=PANEL,anchor="w").pack(fill="x")
         tk.Frame(rail,bg=LINE,height=1).pack(fill="x",padx=12,pady=(0,9))
         self.nav={}
-        for name,icon in zip(self.PAGES,("⌂","◈","♫","✦","◉","⌖")):
+        for name,icon in zip(self.PAGES,("⌂","◈","♫","✦","↻","◉","⌖")):
             row=tk.Frame(rail,bg=PANEL);row.pack(fill="x",pady=2)
             marker=tk.Frame(row,bg=PANEL,width=4);marker.pack(side="left",fill="y")
             tab=tk.Label(row,text=icon+"  "+tr(name),font=(DISPLAY_FAMILY,10,"bold"),
-                         fg=MUTED,bg=PANEL,anchor="w",justify="left",wraplength=145,padx=9,pady=12,cursor="hand2")
+                         fg=MUTED,bg=PANEL,anchor="w",justify="left",wraplength=145,padx=9,pady=9,cursor="hand2")
             tab.pack(side="left",fill="x",expand=True)
             tab.bind("<Button-1>",lambda e,n=name:self.show_page(n))
             self.nav[name]=(tab,marker)
@@ -1122,7 +1318,7 @@ class Studio:
         self.stage=stage=tk.Frame(body,bg=BG,height=300);stage.grid(row=1,column=0,sticky="ew",pady=(10,0));stage.pack_propagate(False)
         self.pages={name:tk.Frame(stage,bg=BG) for name in self.EDITOR_PAGES}
         self.page_paint(self.pages["Iluminación"]);self.page_music(self.pages["Música"])
-        self.page_gamer(self.pages["Gamer"]);self.page_native(self.pages["Efectos nativos"]);self.page_calib(self.pages["Calibración"])
+        self.page_gamer(self.pages["Gamer"]);self.page_macros(self.pages["Macros y AFK"]);self.page_native(self.pages["Efectos nativos"]);self.page_calib(self.pages["Calibración"])
         self.update_cursor()
         for n in self.EDITOR_PAGES:self.pages[n].pack(fill="both",expand=True)   # medir lo que necesita cada pestaña
         self.root.update_idletasks()
@@ -1135,7 +1331,8 @@ class Studio:
         page.columnconfigure(0,weight=1);page.rowconfigure(1,weight=1)
         title=tk.Frame(page,bg=BG);title.grid(row=0,column=0,sticky="ew",pady=(0,12))
         label(title,"Centro de control",21,FG,True,bg=BG).pack(side="left")
-        label(title,"FuryRGB TS61  /  v"+VERSION,9,MUTED,bg=BG).pack(side="right")
+        label(title,"FuryTS61 UNO  /  v"+VERSION,9,MUTED,bg=BG).pack(side="right")
+        button(title,"Reiniciar pantalla de inicio",self.restart_setup,size=8,padx=8,pady=5).pack(side="right",padx=9)
         content=tk.Frame(page,bg=BG);content.grid(row=1,column=0,sticky="nsew")
         content.columnconfigure(0,weight=5,uniform="main")
         content.columnconfigure(1,weight=3,uniform="main")
@@ -1148,19 +1345,16 @@ class Studio:
         titleline=tk.Frame(heading,bg=CARD);titleline.pack(fill="x")
         label(titleline,"FURYCUBE TS61",22,FG,True,bg=CARD).pack(side="left")
         label(titleline,"60%",10,ACCENT2,True,bg=CARD).pack(side="right")
-        label(heading,"RFG61  /  USB HID",10,MUTED,bg=CARD).pack(anchor="w",pady=(0,3))
+        model_line=tk.Frame(heading,bg=CARD);model_line.pack(fill="x",pady=(0,3))
+        label(model_line,"RFG61  /  USB HID",10,MUTED,bg=CARD).pack(side="left")
+        cb=self.combo(model_line,self.product_variant,startup_setup.VARIANTS,width=8)
+        cb.pack(side="right");cb.bind("<<ComboboxSelected>>",self.keyboard_variant_changed,add="+")
+        label(model_line,"Color del teclado",8,MUTED,bg=CARD).pack(side="right",padx=5)
         self.product_canvas=tk.Canvas(hero,bg=CARD,highlightthickness=0,height=194)
         self.product_canvas.grid(row=1,column=0,sticky="nsew",padx=12,pady=(0,5))
         self.product_canvas.bind("<Configure>",self.draw_product)
         self.product_source=None;self.product_photo=None;self.product_size=None
-        try:
-            from PIL import Image
-            with Image.open(ASSETS/"keyboard.png") as source:
-                # Trim transparent margins for responsive display, not the keyboard itself.
-                rgba=source.convert("RGBA")
-                bbox=rgba.getchannel("A").getbbox()
-                self.product_source=rgba.crop(bbox) if bbox else rgba.copy()
-        except (ImportError,OSError,ValueError):pass
+        self.load_product_image()
         foot=tk.Frame(hero,bg=CARD);foot.grid(row=2,column=0,sticky="ew",padx=20,pady=(0,15))
         button(foot,"Editar iluminación",lambda:self.show_page("Iluminación"),"accent",pady=8).pack(side="left")
         button(foot,"Calibrar teclado",lambda:self.show_page("Calibración"),pady=8).pack(side="left",padx=7)
@@ -1171,6 +1365,10 @@ class Studio:
         label(inner,"Estado del teclado",14,FG,True,bg=CARD).pack(anchor="w",pady=(0,7))
         self.home_connection=label(inner,var=self.pill,size=11,fg=MUTED,bold=True,bg=CARD)
         self.home_connection.pack(anchor="w",fill="x")
+        label(inner,var=self.firmware_text,size=9,fg=MUTED,bg=CARD,wraplength=265,justify="left").pack(anchor="w")
+        self.home_warning=tk.StringVar(value="")
+        self.home_warning_label=label(inner,var=self.home_warning,size=9,fg=BAD,bg=CARD,wraplength=265,justify="left",anchor="w")
+        self.update_presence()
         tk.Frame(inner,bg=LINE,height=1).pack(fill="x",pady=8)
         stats=tk.Frame(inner,bg=CARD);stats.pack(fill="x")
         for c in (0,1):stats.columnconfigure(c,weight=1,uniform="s")
@@ -1205,6 +1403,47 @@ class Studio:
             button(panel,cta,lambda n=target:self.show_page(n),size=9,pady=5).pack(fill="x")
         self.update_dashboard()
 
+    def load_product_image(self):
+        self.product_source=None;self.product_photo=None;self.product_size=None
+        try:self.product_source=startup_setup.product_image(ASSETS,self.product_variant.get())
+        except (ImportError,OSError,ValueError):pass
+        self.draw_product()
+
+    def keyboard_variant_changed(self,*_):
+        try:startup_setup.set_keyboard_color(CONFIG,self.product_variant.get())
+        except (OSError,ValueError) as exc:self.set_status(str(exc))
+        self.load_product_image()
+
+    def restart_setup(self):
+        if not messagebox.askyesno(tr("Reiniciar pantalla de inicio"),
+            tr("Volverás a configurar el idioma, color del teclado y tema. Tus perfiles y mapa RGB se conservarán. ¿Continuar?"),parent=self.root):return
+        try:startup_setup.reset(CONFIG)
+        except OSError as exc:self.set_status(str(exc));return
+        self.close(restart=True)
+
+    def update_presence(self):
+        if not hasattr(self,"home_warning"):return
+        present=self.presence.value
+        previous=self.previous_presence;self.previous_presence=present
+        if not self.demo and previous is False and present is True:self.reconnect_pending=True
+        if self.reconnect_pending and present is True and self.future is None and not self.calibrating:
+            self.reconnect_pending=False;self.connect()
+        if self.demo:message=""
+        elif present is False and not (self.protocol_ready and time.monotonic()-self.connected_at<2.5):
+            if self.protocol_ready:
+                self.protocol_ready=False;self.last_sent=None;self.firmware=hw.Report("absent");self.firmware_text.set(tr(self.firmware.message))
+                if self.mode.get()=="Música":self.resume_profile=self.profile();self.reconnect_pending=True
+                self.stop_audio(False)
+                self.pill.set(tr("○  Sin conexión"));self.pill_lbl.config(fg=MUTED);self.home_connection.config(fg=MUTED)
+            message=tr("Tu teclado no está conectado. Conéctalo para obtener todas las funciones de esta app no oficial.")
+        elif self.protocol_ready:message=""
+        elif present is True:message=tr("Teclado detectado. Pulsa Conectar para verificar la compatibilidad.")
+        else:message=tr("Comprobando conexión del teclado…")
+        if self.home_warning.get()!=message:self.home_warning.set(message)
+        if message and not self.home_warning_label.winfo_manager():
+            self.home_warning_label.pack(fill="x",pady=(4,2),after=self.home_connection)
+        elif not message and self.home_warning_label.winfo_manager():self.home_warning_label.pack_forget()
+
     def draw_product(self,event=None):
         cv=self.product_canvas;w=max(1,cv.winfo_width());h=max(1,cv.winfo_height())
         cv.delete("all")
@@ -1231,10 +1470,11 @@ class Studio:
         # Low-dependency fallback: original keyboard schematic, not another product photo.
         u=min((w-66)/15,(h-44)/5);x0=(w-15*u)/2;y0=(h-5*u)/2
         if u<=0:return
-        cv.create_rectangle(x0-4,y0-4,x0+15*u+4,y0+5*u+4,fill=BOARD_BG,outline=LINE)
+        black=self.product_variant.get()=="Negro"
+        cv.create_rectangle(x0-4,y0-4,x0+15*u+4,y0+5*u+4,fill="#202126" if black else "#e4dccb",outline=LINE)
         for i,(row,_,_,width) in enumerate(KEYS):
             x=x0+sum(ww for rr,_,_,ww in KEYS[:i] if rr==row)*u;y=y0+row*u
-            cv.create_rectangle(x+2,y+2,x+width*u-2,y+u-2,fill=NEUTRAL[2],outline=hexcolor(hsv(i/61,.8,.85)))
+            cv.create_rectangle(x+2,y+2,x+width*u-2,y+u-2,fill="#34343c" if black else "#f0eade",outline=hexcolor(hsv(i/61,.8,.85)))
 
     def update_dashboard(self):
         if not hasattr(self,"dashboard_effect"):return
@@ -1330,12 +1570,14 @@ class Studio:
             for n in names:self.tree.insert("cat:"+cat,"end",iid="st:"+n,text=tr(n))
         self.tree.bind("<<TreeviewSelect>>",self.on_tree);self.tree.bind("<Double-1>",self.on_tree_double)
         label(box,var=self.style_info,size=9,fg=MUTED,bg=CARD).pack(anchor="w",pady=(6,0))
+        slider(box,"Fluidez RGB",self.music_smooth,0,100,self.request_save,"{} %").pack(fill="x",pady=(4,0))
         o,box,_=card(page,"Reproducción");o.grid(row=0,column=1,sticky="nsew",padx=4)
         r=tk.Frame(box,bg=CARD);r.pack(fill="x")
         button(r,"▶  Iniciar",self.start_audio,"accent").pack(side="left",expand=True,fill="x",padx=(0,4))
         button(r,"■  Detener",lambda:self.stop_audio(True)).pack(side="left",expand=True,fill="x",padx=(4,0))
         fr=tk.Frame(box,bg=CARD);fr.pack(fill="x",pady=(8,0));label(fr,"FPS máximos",9,MUTED,bg=CARD).pack(side="left")
         cb=self.combo(fr,self.fps,FPS_OPTIONS,width=5);cb.pack(side="left",padx=8);cb.bind("<<ComboboxSelected>>",self.fps_changed,add="+")
+        label(box,"60 FPS recomendado · 120 avanzado",8,MUTED,bg=CARD).pack(anchor="w")
         slider(box,"Sensibilidad",self.sens,25,300,self.request_save,"{} %").pack(fill="x",pady=(8,0))
         slider(box,"Velocidad",self.speed,25,200,self.request_save,"{} %").pack(fill="x")
         check(box,"Cambiar de efecto automáticamente",self.auto_cycle,self.request_save).pack(anchor="w",pady=(6,0))
@@ -1382,7 +1624,9 @@ class Studio:
         button(r,"■  Detener",lambda:self.stop_audio(True)).pack(side="left",expand=True,fill="x",padx=(4,0))
         fr=tk.Frame(box,bg=CARD);fr.pack(fill="x",pady=(8,0));label(fr,"FPS máximos",9,MUTED,bg=CARD).pack(side="left")
         cb=self.combo(fr,self.fps,FPS_OPTIONS,width=5);cb.pack(side="left",padx=8);cb.bind("<<ComboboxSelected>>",self.fps_changed,add="+")
+        label(box,"60 FPS recomendado · 120 avanzado",8,MUTED,bg=CARD).pack(anchor="w")
         slider(box,"Duración del efecto",self.game_duration,100,2000,self.request_save,"{} ms").pack(fill="x",pady=(6,0))
+        slider(box,"Fluidez del desvanecimiento",self.game_smooth,0,100,self.request_save,"{} %").pack(fill="x")
         slider(box,"Fondo del editor",self.game_ambient,0,100,self.request_save,"{} %").pack(fill="x")
         if not self.demo:check(box,"Seguir Gamer al cerrar",self.keep_game,self.request_save).pack(anchor="w",pady=(5,0))
         label(box,"Detén Gamer para dejar de escuchar el TS61.",9,MUTED,bg=CARD,wraplength=250,justify="left").pack(anchor="w",pady=(6,0))
@@ -1395,7 +1639,90 @@ class Studio:
         cb.bind("<<ComboboxSelected>>",self.gamer_source_changed,add="+")
         label(box,var=self.game_source_label,size=8,fg=MUTED,bg=CARD,wraplength=270,justify="left").pack(anchor="w",pady=(3,0))
         label(box,"Solo se usan pulsaciones del TS61 para iluminar. No se guardan ni se transmiten.",8,MUTED,bg=CARD,wraplength=270,justify="left").pack(anchor="w",pady=(6,0))
+        button(box,"Sonidos del teclado",self.sound_settings,pady=5).pack(fill="x",pady=(6,0))
         if self.demo:label(box,"Demo: haz clic en las teclas de la vista previa.",9,ACCENT2,bg=CARD,wraplength=270).pack(anchor="w",pady=(6,0))
+
+    def page_macros(self,page):
+        for c in range(2):page.columnconfigure(c,weight=1,uniform="macro")
+        page.rowconfigure(0,weight=1)
+        o,box,_=card(page,"Secuencia de teclas");o.grid(row=0,column=0,sticky="nsew",padx=(0,5))
+        label(box,"Escribe teclas separadas por comas y combinaciones con +.",9,MUTED,bg=CARD,wraplength=340,justify="left").pack(anchor="w")
+        entry=tk.Entry(box,textvariable=self.macro_sequence,bg=CARD2,fg=FG,insertbackground=FG,relief="flat",bd=6)
+        entry.pack(fill="x",pady=(6,4))
+        r=tk.Frame(box,bg=CARD);r.pack(fill="x")
+        button(r,"WASD ↻",self.macro_wasd,size=9).pack(side="left",padx=(0,4))
+        button(r,"Ctrl + S",lambda:self.macro_preset("CTRL+S"),size=9).pack(side="left")
+        slider(box,"Tiempo pulsado",self.macro_hold,50,5000,self.request_save,"{} ms").pack(fill="x",pady=(5,0))
+        slider(box,"Pausa entre pulsaciones",self.macro_gap,50,5000,self.request_save,"{} ms").pack(fill="x")
+        check(box,"Repetir hasta detener",self.macro_repeat,self.request_save).pack(anchor="w")
+        o,box,_=card(page,"Control de macros");o.grid(row=0,column=1,sticky="nsew",padx=(5,0))
+        label(box,var=self.macro_status,size=15,bold=True,fg=ACCENT2,bg=CARD,wraplength=345,justify="left").pack(anchor="w",pady=(2,8))
+        self.macro_start_button=button(box,"▶ Iniciar macro",self.start_macro,"accent")
+        self.macro_start_button.pack(fill="x",pady=(0,4))
+        button(box,"■ Detener macro",self.stop_macro).pack(fill="x")
+        label(box,"Cambia a la aplicación de destino durante la cuenta regresiva. Regresa a esta ventana para detener la macro; cerrar UNO también la detiene.",9,MUTED,bg=CARD,wraplength=350,justify="left").pack(anchor="w",pady=(7,0))
+        label(box,"Solo en aplicaciones donde esté permitido. No se graban pulsaciones.",8,MUTED,bg=CARD,wraplength=350,justify="left").pack(anchor="w",pady=(5,0))
+        if self.demo:label(box,"Modo demostración: no se envían teclas reales.",8,ACCENT2,bg=CARD,wraplength=350).pack(anchor="w")
+        entry.bind("<FocusOut>",lambda e:self.request_save())
+
+    def macro_wasd(self):
+        self.macro_sequence.set("W, A, S, D");self.macro_repeat.set(True);self.request_save()
+
+    def macro_preset(self,text):
+        self.macro_sequence.set(text);self.macro_repeat.set(False);self.request_save()
+
+    def macro_profile(self):
+        try:
+            self.macro_config=macro_settings(dict(macro_sequence=self.macro_sequence.get(),macro_hold=self.macro_hold.get(),
+                                                macro_gap=self.macro_gap.get(),macro_repeat=self.macro_repeat.get()))
+        except (ValueError,tk.TclError):pass
+        return self.macro_config.copy()
+
+    def load_macro_profile(self,obj):
+        try:settings=macro_settings(obj)
+        except ValueError:settings=MACRO_DEFAULT.copy()
+        self.macro_config=settings
+        self.macro_sequence.set(settings["macro_sequence"]);self.macro_hold.set(settings["macro_hold"])
+        self.macro_gap.set(settings["macro_gap"]);self.macro_repeat.set(settings["macro_repeat"])
+
+    def start_macro(self):
+        diag.record("Macro start requested (sequence excluded)")
+        try:
+            settings=macro_settings(dict(macro_sequence=self.macro_sequence.get(),macro_hold=self.macro_hold.get(),
+                                         macro_gap=self.macro_gap.get(),macro_repeat=self.macro_repeat.get()))
+        except ValueError as exc:
+            messagebox.showerror(tr("Macros y AFK"),tr(str(exc)),parent=self.root);return
+        if self.macro_runner.running:return
+        if not self.demo and not messagebox.askyesno(tr("Macros y AFK"),tr("Se enviarán teclas a la ventana activa tras 3 segundos. ¿Iniciar?"),parent=self.root):return
+        self.macro_guard.clear()
+        try:self.macro_runner.start(settings,start_guard=None if self.demo else self.macro_guard)
+        except (ValueError,RuntimeError) as exc:
+            messagebox.showerror(tr("Macros y AFK"),tr(str(exc)),parent=self.root);return
+        self.macro_config=settings;self.request_save();self.update_macro()
+
+    def stop_macro(self):
+        diag.record("Macro stop requested")
+        self.macro_runner.stop();self.update_macro()
+
+    def update_macro(self):
+        state,value=self.macro_runner.status
+        focused=not self.demo and self.root.focus_displayof() is not None if self.macro_runner.running else False
+        if not self.demo and not focused:self.macro_guard.set()
+        else:self.macro_guard.clear()
+        if not self.demo and state=="running" and focused:
+            # Returning to the control window stops outgoing input immediately.
+            self.macro_runner.stop();state,value=self.macro_runner.status
+        text=tr("Macro detenida")
+        if state=="starting":text=tr("Iniciando macro…")
+        elif state=="countdown":text=tr("Inicia en {n} s",n=value)
+        elif state=="running":text=tr("Macro activa · {key}",key=value)
+        elif state=="error":text=tr("Error de macro: ")+tr(value)
+        if self.macro_status.get()!=text:self.macro_status.set(text)
+        active=self.macro_runner.running
+        if active!=self.macro_last_active:
+            self.macro_start_button.config(state="disabled" if active else "normal");self.macro_last_active=active
+        if active and not self.macro_stop_header.winfo_manager():self.macro_stop_header.pack(side="right",padx=5)
+        elif not active and self.macro_stop_header.winfo_manager():self.macro_stop_header.pack_forget()
 
     def choose_game_style(self,*_):
         selected=self.game_list.curselection()
@@ -1409,11 +1736,7 @@ class Studio:
         if self.mode.get()=="Gamer":self.configure_gamer_audio()
 
     def fnf_key_name(self,i):
-        name=KEYS[i][2]
-        if name in ("Ctrl","Shift","Alt"):
-            matches=[j for j,k in enumerate(KEYS) if k[2]==name]
-            if len(matches)>1:name+=" L" if i==matches[0] else " R"
-        return name
+        return fnf_key_name(i)
 
     def update_fnf_summary(self):
         self.fnf_summary.set("FNF: "+"  ·  ".join(self.fnf_key_name(i) for i in self.fnf_keys))
@@ -1423,14 +1746,14 @@ class Studio:
         dialog.transient(self.root);dialog.resizable(False,False)
         wrap=tk.Frame(dialog,bg=CARD,padx=20,pady=16);wrap.pack(fill="both",expand=True,padx=12,pady=12)
         label(wrap,"Cuatro carriles FNF",14,bold=True,bg=CARD).pack(anchor="w",pady=(0,6))
-        label(wrap,"Elige las teclas físicas que usas en el juego. No cambia tus controles del juego.",9,MUTED,bg=CARD,
+        label(wrap,"Escribe una tecla por carril (ej. D, F, J, K). Para modificadores, usa Ctrl L/R, Shift L/R o Alt L/R.",9,MUTED,bg=CARD,
             wraplength=430,justify="left").pack(anchor="w")
         selectable=[i for i,k in enumerate(KEYS) if k[2]!="Fn"]
         keynames=[self.fnf_key_name(i) for i in selectable]
         assert len(set(keynames))==len(keynames)
         draft_keys=[tk.StringVar(dialog,value=self.fnf_key_name(i)) for i in self.fnf_keys]
-        draft_colors=self.fnf_colors.copy();draft_idle=tk.IntVar(dialog,value=self.fnf_idle.get())
-        cells=tk.Frame(wrap,bg=CARD);cells.pack(fill="x",pady=8);swatches=[]
+        draft_colors=self.fnf_colors.copy();draft_idle=tk.IntVar(dialog,value=self.fnf_idle.get());draft_offset=tk.IntVar(dialog,value=self.fnf_offset.get())
+        cells=tk.Frame(wrap,bg=CARD);cells.pack(fill="x",pady=8);swatches=[];entries=[]
         def repaint():
             for btn,c in zip(swatches,draft_colors):btn.config(bg=c,fg=contrast_text(c),activebackground=c,activeforeground=contrast_text(c))
         def pick(n):
@@ -1438,32 +1761,41 @@ class Studio:
             if c:draft_colors[n]=c;repaint()
         for n in range(4):
             label(cells,("←","↓","↑","→")[n],size=15,bold=True,bg=CARD).grid(row=n,column=0,padx=(0,10),pady=5)
-            cb=ttk.Combobox(cells,textvariable=draft_keys[n],values=keynames,state="readonly",width=16)
-            cb.grid(row=n,column=1,sticky="ew",padx=4,pady=5)
+            cb=ttk.Combobox(cells,textvariable=draft_keys[n],values=keynames,state="normal",width=16)
+            cb.grid(row=n,column=1,sticky="ew",padx=4,pady=5);entries.append(cb)
+            cb.bind("<FocusIn>",lambda e:e.widget.selection_range(0,"end"))
             sw=tk.Button(cells,text=tr("Color del carril"),relief="flat",width=19,command=lambda n=n:pick(n));sw.grid(row=n,column=2,sticky="ew",padx=4,pady=5);swatches.append(sw)
         cells.columnconfigure(1,weight=1);cells.columnconfigure(2,weight=1);repaint()
         slider(wrap,"Brillo en reposo FNF",draft_idle,0,100,fmt="{} %").pack(fill="x",pady=(2,6))
+        slider(wrap,"Retardo RGB de audio FNF",draft_offset,0,250,fmt="{} ms").pack(fill="x")
         label(wrap,"En color automático se usa la paleta musical; los colores manuales se conservan.",9,MUTED,bg=CARD,wraplength=430,justify="left").pack(anchor="w")
         presets=tk.Frame(wrap,bg=CARD);presets.pack(fill="x",pady=(8,0))
         def preset(names):
             for var,name in zip(draft_keys,names):var.set(name)
-        for names in (("D","F","J","K"),("A","S","K","L"),("Z","X","N","M")):
+        for names in (("D","F","J","K"),("A","S","K","L"),("Z","X","N","M"),("Z","X",",",".")):
             button(presets," ".join(names),lambda seq=names:preset(seq),size=9,padx=5).pack(side="left",padx=(0,4))
         def reset():
-            preset(("D","F","J","K"));draft_colors[:]=FNF_COLORS;draft_idle.set(FNF_IDLE);repaint()
+            preset(("D","F","J","K"));draft_colors[:]=FNF_COLORS;draft_idle.set(FNF_IDLE);draft_offset.set(0);repaint()
         button(presets,"Restablecer",reset,size=9).pack(side="right")
         footer=tk.Frame(wrap,bg=CARD);footer.pack(fill="x",pady=(14,0))
         def commit():
-            keys=[selectable[keynames.index(v.get())] for v in draft_keys]
+            keys=[]
+            for n,v in enumerate(draft_keys):
+                try:keys.append(resolve_fnf_key(v.get()))
+                except ValueError:
+                    messagebox.showerror(tr("Personalizar FNF"),tr("Tecla FNF inválida: {key}. Escribe una tecla física del TS61.",key=v.get()),parent=dialog)
+                    entries[n].focus_set();entries[n].selection_range(0,"end");return
             if len(set(keys))!=4:
                 messagebox.showerror(tr("Personalizar FNF"),tr("Elige cuatro teclas FNF distintas."),parent=dialog);return
-            self.fnf_keys[:]=keys;self.fnf_colors[:]=draft_colors;self.fnf_idle.set(draft_idle.get());self.update_fnf_summary();self.request_save()
+            self.fnf_keys[:]=keys;self.fnf_colors[:]=draft_colors;self.fnf_idle.set(draft_idle.get());self.fnf_offset.set(draft_offset.get());self.audio_offset.reset();self.update_fnf_summary();self.request_save()
             if self.game_style.get() not in FNF_STYLES:self.game_style.set("FNF gamer")
             if self.game_engine:self.game_engine.events.clear()
+            self.smoother.reset()
             dialog.destroy()
         button(footer,"Cancelar",dialog.destroy).pack(side="right",padx=(6,0))
         button(footer,"Guardar",commit,"accent").pack(side="right")
-        dialog.grab_set();dialog.focus_set()
+        dialog.grab_set();entries[0].focus_set()
+        entries[0].selection_range(0,"end")
 
     def choose_game_color(self,n):
         c=self.pick_color(self.game_colors[n])
@@ -1488,6 +1820,8 @@ class Studio:
         page.columnconfigure(0,weight=3,uniform="k");page.columnconfigure(1,weight=2,uniform="k");page.rowconfigure(0,weight=1)
         o,box,_=card(page,"Calibrar orden físico");o.grid(row=0,column=0,sticky="nsew",padx=(0,8))
         label(box,var=self.sel_text,size=11,bold=True,bg=CARD).pack(anchor="w")
+        label(box,var=self.map_status,size=10,fg=MUTED,bg=CARD).pack(anchor="w")
+        button(box,"Calibración guiada",self.guided_calibration,"accent").pack(anchor="w",pady=5)
         r=tk.Frame(box,bg=CARD);r.pack(fill="x",pady=(12,6))
         label(r,"Índice LED",9,MUTED,bg=CARD).pack(side="left")
         button(r,"◀",lambda:self.step_index(-1),size=9,padx=8,pady=4).pack(side="left",padx=(10,2))
@@ -1555,9 +1889,13 @@ class Studio:
         except tk.TclError:pass
 
     def set_connected(self,ok):
+        self.protocol_ready=ok
+        if not ok:self.firmware=hw.Report("unknown");self.firmware_text.set(tr(self.firmware.message))
+        if ok:self.connected_at=time.monotonic()
         self.pill.set(tr("Modo demostración" if self.demo else "●  RFG61 conectado" if ok else "○  Sin conexión"))
         self.pill_lbl.configure(fg=OK if ok else MUTED)
         if hasattr(self,"home_connection"):self.home_connection.configure(fg=OK if ok else MUTED)
+        self.update_presence()
 
     def show_help(self):
         messagebox.showinfo(tr("Atajos"),tr("B Pincel · E Borrador · I Cuentagotas · G Relleno · S Selección · D Degradado\n\n"
@@ -1575,11 +1913,12 @@ class Studio:
         except KeyError:return False
 
     def key_select_all(self,ev):
-        if self.page=="Inicio" or self.typing():return
+        if self.page in ("Inicio","Macros y AFK") or self.typing():return
         self.select_all();return "break"
 
     def on_key(self,ev):
-        if self.page=="Inicio" or self.mode.get()=="Gamer" or self.typing() or ev.state&4:return
+        if ev.keysym.lower()=="escape" and self.macro_runner.running:self.stop_macro();return "break"
+        if self.page in ("Inicio","Macros y AFK") or self.mode.get()=="Gamer" or self.typing() or ev.state&4:return
         k=ev.keysym.lower();tools={"b":"brush","e":"erase","i":"pick","g":"fill","s":"select","d":"gradient"}
         if k in tools:self.tool.set(tools[k])
         elif k=="escape":self.selected={self.focus};self.refresh()
@@ -1650,7 +1989,7 @@ class Studio:
         self.cv.focus_set()
         i=self.key_at(ev.x,ev.y);add=bool(ev.state&0x0005)
         if self.mode.get()=="Gamer":
-            if self.demo and i is not None and self.game_engine:self.game_engine.press(i)
+            if self.demo and i is not None and self.game_engine:self.game_engine.press(i);self.sound_press()
             return
         tool="select" if (self.page=="Calibración" or self.mode.get()=="Música") else self.tool.get()
         if i is not None:self.set_focus(i)
@@ -1731,7 +2070,7 @@ class Studio:
 
     def request_live(self,delay=60):
         """Envía al teclado mientras pintas (como máximo una vez cada `delay` ms)."""
-        if self.mode.get()=="Editor" and self.live.get() and self.live_job is None:
+        if self.firmware.custom and not self.calibrating and self.mode.get()=="Editor" and self.live.get() and self.live_job is None:
             self.live_job=self.root.after(delay,self.apply_live)
 
     def apply_live(self):
@@ -1847,9 +2186,10 @@ class Studio:
         if n is None:return
         old=self.mapping[self.focus]
         if n in self.mapping:self.mapping[self.mapping.index(n)]=old
-        self.mapping[self.focus]=n;self.refresh();self.request_save();self.set_status("Índice asignado")
+        self.mapping[self.focus]=n;self.update_map_status();self.refresh();self.request_save();self.set_status("Índice asignado")
 
     def probe(self):
+        if not self.custom_ready():return
         n=self.read_index()
         if n is None:return
         self.stop_audio(False);self.last_sent=None
@@ -1865,17 +2205,100 @@ class Studio:
         i=(self.focus+d)%61;self.selected={i};self.set_focus(i);self.refresh()
 
     def resetmap(self):
-        self.mapping[:]=DEFAULT_MAP;self.raw.set(self.mapping[self.focus]);self.refresh();self.request_save();self.set_status("Mapa de referencia restaurado")
+        self.mapping[:]=DEFAULT_MAP;self.calibrated_map=None;self.update_map_status();self.raw.set(self.mapping[self.focus]);self.refresh();self.request_save();self.set_status("Mapa de referencia restaurado")
 
     # ───────────────────────────── hardware ─────────────────────────────
+    def custom_ready(self,quiet=False):
+        if self.calibrating:return False
+        if self.firmware.custom:return True
+        if not quiet:self.set_status(self.firmware.message)
+        return False
+
+    def update_map_status(self):
+        self.map_status.set(tr("61 LEDs confirmados" if self.calibrated_map==self.mapping else "Mapa sin calibrar"))
+
+    def hardware_permissions(self):
+        options={k:startup_setup.option(CONFIG,k) for k in ("gamer_allowed","calibration_pending")}
+        startup_setup.permissions_dialog(self.root,CONFIG,options)
+        for k,v in options.items():startup_setup.set_option(CONFIG,k,v)
+        if not options["gamer_allowed"]:
+            self.stop_key_sounds()
+            if self.mode.get()=="Gamer":self.stop_audio(False)
+        if options["calibration_pending"] and self.firmware.custom:
+            startup_setup.set_option(CONFIG,"calibration_pending",False);self.guided_calibration()
+
+    def guided_calibration(self):
+        if not self.custom_ready():return
+        if self.future is not None:
+            self.set_status("Ocupado; espera un momento y vuelve a intentar.");return
+        self.stop_audio(False);self.pending=False;self.calibrating=True
+        if self.live_job is not None:self.root.after_cancel(self.live_job);self.live_job=None
+        self.show_page("Calibración")
+        guide=hw.Calibration(self.mapping)
+        win=tk.Toplevel(self.root);win.title(tr("Calibración guiada"));win.geometry("540x330");win.configure(bg=BG);win.transient(self.root);win.grab_set()
+        box=tk.Frame(win,bg=BG,padx=20,pady=15);box.pack(fill="both",expand=True)
+        caption=tk.StringVar();candidate=tk.StringVar(value=str(guide.candidate));note=tk.StringVar()
+        label(box,var=caption,size=16,bold=True,bg=BG).pack(anchor="w")
+        label(box,"Prueba el índice. Confirma únicamente si se ilumina la tecla indicada.",10,MUTED,bg=BG,wraplength=490,justify="left").pack(anchor="w",pady=12)
+        row=tk.Frame(box,bg=BG);row.pack(fill="x")
+        tk.Spinbox(row,from_=0,to=115,textvariable=candidate,width=6).pack(side="left",padx=5)
+        def current():
+            try:
+                n=int(candidate.get())
+                if 0<=n<116:return n
+            except ValueError:pass
+            return None
+        def test():
+            n=current()
+            if n is None or n in guide.mapping[:guide.index] or self.future is not None:return
+            self.calibration_ack=None
+            frame=bytearray(348);frame[n*3:n*3+3]=b"\x20\x20\x20"
+            def work():
+                self.link.run(lambda k:k.send_frame(bytes(frame),None))
+                return ("calibration",n)
+            self.submit(work,"Probando índice…")
+        test_btn=button(row,"Probar índice",test);test_btn.pack(side="left",padx=6)
+        def close(commit=False):
+            if self.future is not None:return
+            self.calibrating=False;self.calibration_ack=None;self.last_sent=None
+            if commit:
+                self.mapping[:]=guide.mapping;self.calibrated_map=self.mapping.copy();self.raw.set(self.mapping[self.focus]);self.update_map_status();self.save();self.refresh()
+            win.destroy()
+            if self.firmware.custom:self.apply(quiet=True)
+        def confirm():
+            n=current()
+            if n is None or self.calibration_ack!=n or self.future is not None or not self.firmware.custom:return
+            try:guide.confirm(n)
+            except ValueError:return
+            self.calibration_ack=None
+            if guide.done:close(True);return
+            candidate.set(str(guide.candidate))
+        confirm_btn=button(box,"Confirmar y siguiente",confirm,"accent")
+        confirm_btn.pack(fill="x",pady=(15,3))
+        label(box,var=note,size=10,fg=MUTED,bg=BG,wraplength=490,justify="left").pack(anchor="w")
+        button(box,"Cancelar",close).pack(side="bottom",anchor="e")
+        win.protocol("WM_DELETE_WINDOW",close)
+        self.calibration_ack=None
+        def poll():
+            if not win.winfo_exists():return
+            caption.set(f"{guide.index+1}/61  ·  {fnf_key_name(guide.index)}")
+            n=current();valid=n is not None and n not in guide.mapping[:guide.index] and self.firmware.custom
+            ready=valid and self.future is None
+            test_btn.config(state="normal" if ready else "disabled")
+            confirm_btn.config(state="normal" if ready and self.calibration_ack==n else "disabled")
+            note.set(tr("LED confirmado por HID; verifica la tecla físicamente." if ready and self.calibration_ack==n else "Prueba un LED sin confirmar." if valid else "LED inválido, ya confirmado o teclado desconectado."))
+            win.after(100,poll)
+        poll()
+
     def set_status(self,message):
         self.status.set(tr_error(message))
 
     def submit(self,job,msg="Enviando…",quiet=False):
+        if getattr(self,"closing",False):return False
         if self.future is not None:
             if not quiet:self.set_status("Ocupado; espera un momento y vuelve a intentar.")
             return False
-        if not quiet:self.set_status(msg)
+        if not quiet:self.set_status(msg);diag.record("Hardware task queued")
         self.future=self.executor.submit(job);return True
 
     def worker_frame(self,frame,previous,epoch):
@@ -1883,6 +2306,7 @@ class Studio:
         return ("sent",frame,epoch)
 
     def apply(self,quiet=False):
+        if not self.custom_ready(quiet):return
         if self.mode.get()!="Editor":self.stop_audio(False)
         frame=frame_for(self.mapping,self.palette,self.brightness.get());prev=self.last_sent
         if not self.submit(lambda:self.worker_frame(frame,prev,None),"Enviando iluminación…",quiet):self.pending=True
@@ -1890,23 +2314,30 @@ class Studio:
 
     def connect(self):
         if self.mode.get()!="Editor":self.stop_audio(False)
-        self.last_sent=None
+        self.last_sent=None;self.pending=False
+        if self.live_job is not None:self.root.after_cancel(self.live_job);self.live_job=None
         def work():
-            self.link.close();self.link.run(lambda k:k.custom(0))
-            return "Conectado · protocolo individual confirmado"
+            self.link.close()
+            try:return ("firmware",self.link.run(lambda k:k.probe_firmware()))
+            except PermissionError:return ("firmware",hw.Report("permission"))
+            except Exception:return ("firmware",hw.Report("absent" if self.presence.value is False else "unknown"))
         self.submit(work,"Buscando teclado…")
 
     def original(self):
-        self.stop_audio(False);self.last_sent=None
+        if not self.firmware.native:self.set_status(self.firmware.message);return
+        self.stop_audio(False);self.last_sent=None;self.pending=False
+        if self.live_job is not None:self.root.after_cancel(self.live_job);self.live_job=None
         def work():
-            self.link.run(lambda k:k.exit_custom());return "Modo nativo restaurado"
-        self.submit(work)
+            self.link.run(lambda k:k.restore_native());return "Modo nativo restaurado"
+        if not self.submit(work):self.native_pending=work
 
     def native_apply(self,n):
-        self.stop_audio(False);self.last_sent=None
+        if not self.firmware.native:self.set_status(self.firmware.message);return
+        self.stop_audio(False);self.last_sent=None;self.pending=False
+        if self.live_job is not None:self.root.after_cancel(self.live_job);self.live_job=None
         def work():
-            self.link.run(lambda k:(k.exit_custom(),k.native(3,n)));return tr("Efecto nativo {n:02d}",n=n)
-        self.submit(work)
+            self.link.run(lambda k:k.native_effect(n));return tr("Efecto nativo {n:02d}",n=n)
+        if not self.submit(work):self.native_pending=work
 
     def poll_future(self):
         f=self.future
@@ -1915,9 +2346,23 @@ class Studio:
         try:msg=f.result()
         except Exception as e:
             self.last_sent=None;self.set_connected(False)
-            if self.mode.get()!="Editor":self.stop_audio(False)
-            self.set_status("Error: "+str(e));return
+            if self.mode.get()!="Editor":
+                if self.mode.get()=="Música" and (self.presence.value is False):
+                    self.resume_profile=self.profile();self.reconnect_pending=True
+                self.stop_audio(False)
+            diag.record("Hardware operation failed · "+type(e).__name__);self.set_status("Error: "+str(e));return
+        if isinstance(msg,tuple) and msg[0]=="firmware":
+            report=msg[1];self.set_connected(report.native);self.firmware=report
+            self.firmware_text.set(tr(report.message));self.set_status(report.message)
+            if report.custom:
+                if startup_setup.option(CONFIG,"calibration_pending") and not self.demo:
+                    startup_setup.set_option(CONFIG,"calibration_pending",False);self.resume_profile=None
+                    self.root.after_idle(self.guided_calibration)
+                elif self.resume_profile is not None:self.root.after_idle(self.resume_music)
+            return
         self.set_connected(True)
+        if isinstance(msg,tuple) and msg[0]=="calibration":
+            self.calibration_ack=msg[1];return
         if isinstance(msg,tuple):
             _,frame,epoch=msg
             if epoch is None:self.last_sent=frame;self.set_status("Iluminación aplicada")
@@ -1926,6 +2371,8 @@ class Studio:
 
     # ───────────────────────────── música ─────────────────────────────
     def start_audio(self):
+        if not self.custom_ready():return
+        diag.record("Music visualizer start")
         self.stop_audio(False)
         self.pending=False
         if self.live_job is not None:self.root.after_cancel(self.live_job);self.live_job=None
@@ -1935,7 +2382,7 @@ class Studio:
         except Exception as e:
             self.audio=None;self.set_status(str(e));return
         now=time.monotonic();self.next_frame=0.0;self.audio_count=0;self.audio_started=now;self.next_cycle=now+self.cycle_secs.get()
-        self.song=SongPalette();self.song.configure(self.audio_source.get())
+        self.song=SongPalette(artwork_enabled=self.media_read.get() and self.media_art.get());self.song.configure(self.audio_source.get())
         self.mode.set("Música");self.set_status("Audio: "+tr(src))
 
     def stop_audio(self,restore=False):
@@ -1946,7 +2393,7 @@ class Studio:
         self.game_audio_attempted=False;self.game_audio_note="";self.game_palette_preview=None
         self.game_source_label.set("");self.paint_game_buttons()
         self.song_colors_preview=None;self.song_source_label.set("");self.paint_audio_buttons()
-        self.mode.set("Editor");self.live_preview=None;self.sent_fps=None
+        self.mode.set("Editor");self.live_preview=None;self.sent_fps=None;self.smoother.reset()
         if restore:self.apply()
         self.refresh()
 
@@ -1968,7 +2415,7 @@ class Studio:
             if self.audio and self.audio.error:
                 err=self.audio.error;self.stop_audio(False);self.set_status(err);return
             levels=self.audio.levels if self.audio else tuple((math.sin(now*(2+i))+1)/2 for i in range(3))
-            self.live_preview=self.audio_frame(levels)
+            self.live_preview=self.smoother.apply(self.audio_frame(levels),self.music_smooth.get(),now)
             f=frame_for(self.mapping,self.live_preview,self.brightness.get())
             if f!=self.last_sent:
                 self.submit(lambda f=f,p=self.last_sent,e=self.audio_epoch:self.worker_frame(f,p,e),quiet=True)
@@ -1983,6 +2430,12 @@ class Studio:
         else:self.song_source_label.set("");self.song_colors_preview=None;self.paint_audio_buttons()
 
     def start_gamer(self):
+        if not self.custom_ready():return
+        if not self.demo and not startup_setup.option(CONFIG,"gamer_allowed"):
+            if not messagebox.askyesno(tr("Permisos de hardware"),tr("Gamer necesita leer las pulsaciones del TS61. No se guardan. ¿Permitir?"),parent=self.root):return
+            startup_setup.set_option(CONFIG,"gamer_allowed",True)
+        diag.record("Gamer start (key values excluded)")
+        self.sound_session.suspend_reader()
         self.stop_audio(False);self.pending=False;self.drag=None;self.drag_seen=set()
         if self.live_job is not None:self.root.after_cancel(self.live_job);self.live_job=None
         try:
@@ -1993,7 +2446,7 @@ class Studio:
             self.game_input=None;self.set_status(str(e));return
         self.game_engine=Reactive(GEO,[k[2] for k in KEYS])
         now=time.monotonic();self.next_frame=0.0;self.next_preview=0.0;self.audio_count=0;self.audio_started=now
-        self.song=SongPalette();self.mode.set("Gamer");self.configure_gamer_audio();self.set_status("Gamer activo")
+        self.audio_offset.reset();self.song=SongPalette(artwork_enabled=self.media_read.get() and self.media_art.get());self.mode.set("Gamer");self.configure_gamer_audio();self.set_status("Gamer activo")
 
     def gamer_source_changed(self,*_):
         self.request_save();self.game_palette_preview=None
@@ -2036,9 +2489,11 @@ class Studio:
     def gamer_step(self,now):
         if self.game_engine is None:return
         if self.game_input:
-            for index,t in self.game_input.drain():self.game_engine.press(index,t)
+            for index,t in self.game_input.drain():
+                self.game_engine.press(index,t)
+                self.sound_press()
             if self.game_input.error:
-                err=self.game_input.error;self.stop_audio(False);self.set_status(err);return
+                err=self.game_input.error;self.stop_key_sounds();self.stop_audio(False);self.set_status(err);return
             now=time.monotonic()
         if now-self.audio_started>=1:
             self.sent_fps=self.audio_count/(now-self.audio_started)
@@ -2047,6 +2502,7 @@ class Studio:
         if now>=self.next_frame and self.future is None:
             self.next_frame=now+1/int(self.fps.get())
             levels=self.gamer_levels(now)
+            if self.game_style.get() in FNF_STYLES:levels=self.audio_offset.apply(levels,now,self.fnf_offset.get())
             source=self.game_source.get()
             automatic=source!="Manual"
             manual=self.fnf_colors if self.game_style.get() in FNF_STYLES else self.game_colors*2
@@ -2054,14 +2510,202 @@ class Studio:
             self.game_palette_preview=palette
             self.live_preview=self.game_engine.render(now,self.game_style.get(),*self.game_colors,self.game_duration.get()/1000,self.palette,self.game_ambient.get(),
                 fnf_keys=self.fnf_keys,fnf_colors=self.fnf_colors,fnf_idle=self.fnf_idle.get(),auto_palette=palette,levels=levels)
+            self.live_preview=self.smoother.apply(self.live_preview,self.game_smooth.get(),now,immediate_attack=True)
             f=frame_for(self.mapping,self.live_preview,self.brightness.get())
             if f!=self.last_sent:self.submit(lambda f=f,p=self.last_sent,e=self.audio_epoch:self.worker_frame(f,p,e),quiet=True)
         if now>=self.next_preview:
             self.next_preview=now+.1;self.refresh();self.paint_game_buttons()
             self.game_source_label.set(tr("Paleta activa: ")+tr(self.song.origin)+("\n"+self.game_audio_note if self.game_audio_note else ""))
 
+    def media_preferences(self,save=True):
+        self.media.stop()
+        allowed=self.media_read.get() and self.media_art.get()
+        self.media=NowPlaying(artwork_enabled=allowed)
+        self.song.set_artwork(allowed)
+        self.media_cover_data=None;self.media_cover_photo=None
+        self.media_art_label.config(image="",text="♫")
+        if self.media_read.get() and not self.demo:self.media.start()
+        self.update_media()
+        if save:self.request_save()
+
+    def copy_compatibility(self):
+        mode=self.firmware.mode
+        future=concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        task=future.submit(review.compatibility_report,mode)
+        def finish():
+            if not task.done():self.root.after(70,finish);return
+            try:
+                self.root.clipboard_clear();self.root.clipboard_append(task.result());self.set_status("Informe copiado")
+            finally:future.shutdown(wait=False)
+        finish()
+
+    def sound_settings(self):
+        existing=getattr(self,"sound_dialog",None)
+        if existing is not None and existing.winfo_exists():existing.lift();return
+        win=self.sound_dialog=tk.Toplevel(self.root)
+        win.title(tr("Sonidos del teclado"));win.configure(bg=BG);win.transient(self.root);win.resizable(False,False)
+        box=tk.Frame(win,bg=CARD,padx=20,pady=18);box.pack(fill="both",expand=True,padx=12,pady=12)
+        label(box,"Sonidos del teclado",17,FG,True,bg=CARD).pack(anchor="w")
+        label(box,"Una pulsación, un sonido. No se guardan teclas ni archivos.",10,MUTED,bg=CARD,wraplength=465,justify="left").pack(anchor="w",pady=(4,12))
+        keys=list(key_sounds.PRESETS)
+        if self.sound_choice.get()==key_sounds.CUSTOM:keys.append(key_sounds.CUSTOM)
+        self.sound_selector=ttk.Combobox(box,state="readonly",values=[tr(k) for k in keys],width=36)
+        self.sound_selector.set(tr(self.sound_choice.get()));self.sound_selector.pack(fill="x")
+        self.sound_selector.bind("<<ComboboxSelected>>",lambda event:self.select_key_sound(self.sound_selector.get()))
+        row=tk.Frame(box,bg=CARD);row.pack(fill="x",pady=(8,5))
+        button(row,"Importar audio…",self.import_key_sound).pack(side="left",expand=True,fill="x",padx=(0,4))
+        button(row,"Probar sonido",self.preview_key_sound).pack(side="left",expand=True,fill="x",padx=(4,0))
+        slider(box,"Volumen",self.sound_volume,0,100,self.change_sound_volume,"{} %").pack(fill="x",pady=(6,4))
+        label(box,"WAV · MP3 · OGG · FLAC · AIFF · OPUS · M4A · AAC · WMA",9,MUTED,bg=CARD,wraplength=465).pack(anchor="w",pady=(6,2))
+        label(box,"Máximo 3 segundos por sonido. Algunos formatos requieren FFmpeg.",9,MUTED,bg=CARD,wraplength=465).pack(anchor="w",pady=(0,8))
+        label(box,var=self.sound_state,size=11,fg=ACCENT2,bold=True,bg=CARD,wraplength=465,justify="left").pack(anchor="w",pady=(5,9))
+        buttons=tk.Frame(box,bg=CARD);buttons.pack(fill="x")
+        button(buttons,"Activar sonidos",self.start_key_sounds,"accent").pack(side="left",expand=True,fill="x",padx=(0,4))
+        button(buttons,"Detener sonidos",self.stop_key_sounds).pack(side="left",expand=True,fill="x",padx=(4,4))
+        button(buttons,"Cerrar",win.destroy).pack(side="right",padx=(4,0))
+        label(box,"Solo durante esta sesión de UNO. No requiere firmware personalizado.",9,MUTED,bg=CARD,wraplength=465,justify="left").pack(anchor="w",pady=(9,0))
+
+    def sound_message(self,key):
+        self.sound_state.set(tr_error(key))
+
+    def select_key_sound(self,value):
+        name=next((k for k in key_sounds.PRESETS if tr(k)==value),None)
+        if name is None:return
+        if self.sound_loading:
+            self.sound_selector.set(tr(self.sound_choice.get()));return
+        try:
+            self.sound_session.player.set_pcm(key_sounds.synthesize(name))
+            self.sound_choice.set(name)
+            # Imported sound is replaced and released, not kept in a history.
+            self.sound_selector.configure(values=[tr(k) for k in key_sounds.PRESETS])
+            self.sound_message("Sonidos activados" if self.sound_session.active else "Sonidos desactivados")
+        except Exception:self.sound_message("Salida de audio no disponible.")
+
+    def import_key_sound(self):
+        if self.sound_loading:return
+        patterns=" ".join("*"+ext for ext in key_sounds.FORMATS)
+        path=filedialog.askopenfilename(parent=getattr(self,"sound_dialog",self.root),filetypes=[(tr("Archivos de audio"),patterns)])
+        if not path:return
+        self.sound_loading=True;self.sound_message("Decodificando audio…")
+        result=queue.Queue(maxsize=1)
+        def work():
+            try:result.put((True,key_sounds.decode_local(path)))
+            except key_sounds.SoundError as exc:result.put((False,str(exc)))
+            except Exception:result.put((False,"No se pudo decodificar el audio."))
+        threading.Thread(target=work,daemon=True,name="UNO sound import").start()
+        def finish():
+            if getattr(self,"closing",False):return
+            try:ok,value=result.get_nowait()
+            except queue.Empty:self.root.after(75,finish);return
+            self.sound_loading=False
+            if not ok:self.sound_message(value);return
+            try:
+                self.sound_session.player.set_pcm(value);self.sound_choice.set(key_sounds.CUSTOM)
+                dialog=getattr(self,"sound_dialog",None)
+                if dialog is not None and dialog.winfo_exists():
+                    self.sound_selector.configure(values=[tr(k) for k in (*key_sounds.PRESETS,key_sounds.CUSTOM)])
+                    self.sound_selector.set(tr(key_sounds.CUSTOM))
+                self.sound_message("Audio importado en memoria.")
+            except Exception:self.sound_message("Salida de audio no disponible.")
+        finish()
+
+    def change_sound_volume(self):
+        self.sound_session.player.set_volume(int(self.sound_volume.get()))
+
+    def preview_key_sound(self):
+        try:self.change_sound_volume();self.sound_session.player.trigger()
+        except key_sounds.SoundError as exc:self.sound_message(str(exc))
+        except Exception:self.sound_message("Salida de audio no disponible.")
+
+    def start_key_sounds(self):
+        if self.sound_session.active or self.sound_loading:return
+        if not self.demo:
+            if not messagebox.askyesno(tr("Sonidos del teclado"),tr("Permitir leer exclusivamente las pulsaciones del TS61 mientras los sonidos estén activados. No se registra texto. ¿Continuar?"),parent=getattr(self,"sound_dialog",self.root)):return
+        try:
+            self.change_sound_volume()
+            self.sound_session.start(shared=self.game_input is not None,demo=self.demo)
+            self.sound_message("Sonidos activados")
+        except Exception as exc:
+            self.stop_key_sounds()
+            self.sound_message(str(exc) if isinstance(exc,(key_sounds.SoundError,RuntimeError)) else "Salida de audio no disponible.")
+
+    def stop_key_sounds(self):
+        try:self.sound_session.stop()
+        except Exception:pass
+        self.sound_message("Sonidos desactivados")
+
+    def sound_press(self):
+        try:self.sound_session.on_shared_press()
+        except Exception:self.stop_key_sounds();self.sound_message("Salida de audio no disponible.")
+
+    def poll_key_sounds(self):
+        if not self.sound_session.active:return
+        if not self.demo and self.presence.value is False:
+            self.stop_key_sounds();self.sound_message("Teclado desconectado. Sonidos detenidos.");return
+        try:self.sound_session.poll(shared=self.game_input is not None,demo=self.demo)
+        except Exception:self.stop_key_sounds();self.sound_message("Entrada del TS61 o audio no disponible.")
+
+    def start_music_service(self):
+        if WINDOWS or self.demo or self.lease is None:
+            self.set_status("Servicio systemd solo en Linux real.");return
+        if messagebox.askyesno(tr("Activar servicio musical"),tr("Se cerrará la ventana y continuará la música. No se activa al iniciar sesión."),parent=self.root):
+            self.close(systemd=True)
+
+    def stop_music_service(self):
+        if WINDOWS or self.demo:return
+        try:
+            subprocess.run(["systemctl","--user","stop",review.SERVICE],capture_output=True,timeout=5,check=True)
+            self.set_status("Servicio musical detenido")
+        except (OSError,subprocess.SubprocessError):self.set_status("No se pudo detener el servicio musical")
+
+    def measure_input_rate(self):
+        if WINDOWS or self.demo or not startup_setup.option(CONFIG,"gamer_allowed") or self.mode.get()=="Gamer":
+            self.set_status("Activa el permiso Gamer en Linux y detén Gamer antes de medir.");return
+        if not messagebox.askyesno(tr("Medir eventos de teclado"),tr("Pulsa teclas durante 5 segundos. Solo se cuentan eventos; no es la tasa USB real."),parent=self.root):return
+        devices=[]
+        try:
+            from evdev import InputDevice,ecodes
+            from reactive import linux_keyboard_paths
+            for path in linux_keyboard_paths():devices.append(InputDevice(str(path)))
+            if not devices:raise RuntimeError()
+        except Exception:
+            for dev in devices:dev.close()
+            self.set_status("Entrada evdev no disponible.");return
+        end=time.monotonic()+5;count=0;begin=time.monotonic()
+        def sample():
+            nonlocal count
+            keep=False
+            try:
+                if not startup_setup.option(CONFIG,"gamer_allowed"):return
+                for dev in devices:
+                    try:
+                        for event in dev.read():
+                            if event.type==ecodes.EV_KEY and event.value==1:count+=1
+                    except BlockingIOError:pass
+                if time.monotonic()<end:
+                    self.root.after(50,sample);keep=True;return
+                self.set_status(tr("Eventos observados: {rate:.1f}/s (no polling USB)",rate=count/max(.01,time.monotonic()-begin)))
+            except OSError:self.set_status("Entrada evdev no disponible.")
+            finally:
+                if not keep:
+                    for dev in devices:dev.close()
+        self.root.after(0,sample)
+
     def update_media(self):
         track=self.media.track
+        data=track.artwork if track is not None else None
+        if data!=self.media_cover_data:
+            self.media_cover_data=data;self.media_cover_photo=None
+            if data:
+                try:
+                    from PIL import Image,ImageTk
+                    import io
+                    with Image.open(io.BytesIO(data)) as im:
+                        im.thumbnail((46,46),Image.Resampling.LANCZOS)
+                        self.media_cover_photo=ImageTk.PhotoImage(im.copy(),master=self.root)
+                except (ImportError,OSError,ValueError,tk.TclError):pass
+            self.media_art_label.config(image=self.media_cover_photo if self.media_cover_photo is not None else "",
+                                        text="" if self.media_cover_photo is not None else "♫")
         if track is None:
             self.media_title.set(tr("Sin reproducción detectada"))
             self.media_detail.set(tr("Metadatos del reproductor"))
@@ -2073,11 +2717,14 @@ class Studio:
             self.media_status.set(tr("Reproduciendo") if track.playing else tr("En pausa"))
 
     def tick(self):
-        now=time.monotonic();self.poll_future()
+        if getattr(self,"closing",False):return
+        now=time.monotonic();self.poll_future();self.update_macro();self.poll_key_sounds()
         if now>=self.next_media:
             self.next_media=now+1
-            self.update_media()
+            self.update_media();self.update_presence()
             if self.page=="Inicio":self.update_dashboard()
+        if getattr(self,"native_pending",None) is not None and self.future is None:
+            action,self.native_pending=self.native_pending,None;self.submit(action)
         if self.pending and self.future is None:
             self.pending=False;self.apply(quiet=True)
         if self.mode.get()=="Música":self.audio_step(now)
@@ -2085,6 +2732,11 @@ class Studio:
         self.root.after(2,self.tick)
 
     def fps_changed(self,*_):
+        value=self.fps.get()
+        if value=="120" and self.last_fps!="120":
+            if not messagebox.askyesno(tr("120 FPS · Avanzado"),tr("120 FPS aumenta el tráfico USB y el uso de CPU. No se garantiza esa velocidad. ¿Continuar?"),parent=self.root):
+                self.fps.set(self.last_fps);return
+        self.last_fps=value
         self.next_frame=0.0;self.request_save()
 
     def update_style_info(self):
@@ -2122,18 +2774,24 @@ class Studio:
 
     # ───────────────────────────── perfil ─────────────────────────────
     def profile(self):
-        return {"version":1,"map":self.mapping,"colors":self.palette,"brightness":self.brightness.get(),"audio_fps":int(self.fps.get()),
+        return {"version":1,"calibrated_map":self.calibrated_map if self.calibrated_map==self.mapping else None,"map":self.mapping,"colors":self.palette,"brightness":self.brightness.get(),"audio_fps":int(self.fps.get()),
             "audio_colors":self.audio_colors.copy(),"audio_source":self.audio_source.get(),"game_style":self.game_style.get(),"game_colors":self.game_colors.copy(),"game_duration":self.game_duration.get(),"game_ambient":self.game_ambient.get(),"game_source":self.game_source.get(),"fnf_keys":self.fnf_keys.copy(),"fnf_colors":self.fnf_colors.copy(),"fnf_idle":self.fnf_idle.get(),"audio_style":self.style_name.get(),"sensitivity":self.sens.get(),"speed":self.speed.get(),
+            **self.macro_profile(),
+            "music_smooth":self.music_smooth.get(),"game_smooth":self.game_smooth.get(),
+            "media_read":self.media_read.get(),"media_art":self.media_art.get(),"fnf_offset":self.fnf_offset.get(),
             "auto_cycle":self.auto_cycle.get(),"cycle_secs":self.cycle_secs.get(),"background_audio":self.keep_audio.get(),"background_game":self.keep_game.get(),"theme":self.theme_name,"theme_revision":THEME_REVISION,"language":self.language}
 
     def apply_profile(self,obj):
         obj=validate_music_profile(obj)
-        self.fps.set(str(obj["audio_fps"]));self.audio_colors[:]=obj["audio_colors"];self.style_name.set(obj["audio_style"])
+        self.load_macro_profile(obj)
+        self.media_read.set(obj["media_read"]);self.media_art.set(obj["media_art"]);self.fnf_offset.set(obj["fnf_offset"])
+        self.fps.set(str(obj["audio_fps"]));self.last_fps=self.fps.get();self.audio_colors[:]=obj["audio_colors"];self.style_name.set(obj["audio_style"])
+        self.music_smooth.set(obj["music_smooth"]);self.game_smooth.set(obj["game_smooth"])
         self.sens.set(obj["sensitivity"]);self.speed.set(obj["speed"]);self.cycle_secs.set(obj["cycle_secs"])
         self.auto_cycle.set(obj["auto_cycle"]);self.keep_audio.set(obj["background_audio"]);self.keep_game.set(obj["background_game"])
         self.audio_source.set(obj["audio_source"]);self.game_style.set(obj["game_style"]);self.game_colors[:]=obj["game_colors"];self.game_duration.set(obj["game_duration"]);self.game_ambient.set(obj["game_ambient"])
         self.game_source.set(obj["game_source"]);self.fnf_keys[:]=obj["fnf_keys"];self.fnf_colors[:]=obj["fnf_colors"];self.fnf_idle.set(obj["fnf_idle"])
-        self.mapping=obj["map"];self.palette=obj["colors"];self.brightness.set(obj["brightness"])
+        self.mapping=obj["map"];self.calibrated_map=obj.get("calibrated_map") if obj.get("calibrated_map")==self.mapping else None;self.update_map_status();self.palette=obj["colors"];self.brightness.set(obj["brightness"])
         self.raw.set(self.mapping[self.focus])
 
     def sync_ui(self):
@@ -2160,7 +2818,12 @@ class Studio:
     def load(self):
         path=filedialog.askopenfilename(filetypes=[(tr("Perfil JSON"),"*.json")])
         if path:
-            try:self.apply_profile(json.loads(Path(path).read_text()));self.sync_ui();self.changed();self.set_status("Perfil cargado")
+            try:
+                obj=validate_music_profile(review.read_profile(path))
+                # Imports never grant new permissions, certify physical calibration, or enable media reads.
+                obj.update(media_read=self.media_read.get(),media_art=self.media_art.get(),calibrated_map=None)
+                obj=validate_music_profile(obj)
+                self.apply_profile(obj);self.sync_ui();self.changed();self.set_status("Perfil cargado")
             except (OSError,ValueError,KeyError,TypeError) as e:self.set_status("Perfil inválido: "+str(e))
 
     def theme_picker(self):
@@ -2168,7 +2831,7 @@ class Studio:
         if existing is not None and existing.winfo_exists():
             existing.lift();return
         win=self.theme_dialog=tk.Toplevel(self.root)
-        win.title(tr("FuryRGB TS61 · Apariencia"));win.configure(bg=BG);win.transient(self.root)
+        win.title(tr("FuryTS61 UNO · Apariencia"));win.configure(bg=BG);win.transient(self.root)
         win.resizable(False,False)
         content=tk.Frame(win,bg=BG,padx=18,pady=14);content.pack(fill="both",expand=True)
         label(content,"Elige tu tema",18,FG,True,bg=BG).pack(anchor="w")
@@ -2237,27 +2900,35 @@ class Studio:
         self.theme_name=name;self.close(restart=True)
 
     # ───────────────────────────── ciclo de vida ─────────────────────────────
-    def close(self,restart=False):
+    def close(self,restart=False,systemd=False):
+        if getattr(self,"closing",False):return
+        if not self.macro_runner.stop():
+            self.set_status(tr("Esperando que se suelten las teclas…"));return
+        self.closing=True
+        self.stop_key_sounds()
         active=self.mode.get()
-        keep=not restart and not self.demo and self.lease is not None and ((active=="Música" and self.keep_audio.get()) or (active=="Gamer" and self.keep_game.get()))
+        keep=not restart and not systemd and not self.demo and self.lease is not None and ((active=="Música" and self.keep_audio.get()) or (active=="Gamer" and self.keep_game.get()))
         mode="gamer" if active=="Gamer" else "music"
         profile=self.profile()
         if self.audio:self.audio.stop();self.audio=None
         if self.game_input:self.game_input.stop();self.game_input=None
         self.song.stop()
         self.save();self.executor.shutdown(wait=True,cancel_futures=True)
-        if active=="Gamer" and not self.demo and not keep:
-            try:self.link.run(lambda k:k.send_frame(frame_for(self.mapping,self.palette,self.brightness.get()),None))
-            except Exception:pass
+        released=self.link.release()
         self.link.close()
+        if released is False and not keep:
+            messagebox.showwarning("FuryTS61 UNO",tr("No se pudo confirmar el retorno al modo nativo. Reconecta el teclado."),parent=self.root)
         if keep:
             try:launch_background(self.lease,profile,mode=mode)
             except Exception as exc:
                 if self.lease.fd is None:
                     messagebox.showerror(tr(active),tr("Error en segundo plano: ")+tr_error(exc),parent=self.root)
                     self.media.stop();self.root.destroy();return
+                self.closing=False
                 self.executor=concurrent.futures.ThreadPoolExecutor(max_workers=1)
-                self.future=None;self.pending=False;self.stop_audio(True)
+                self.future=None;self.pending=False;self.stop_audio(False)
+                try:self.link.run(lambda k:k.restore_native());self.link.close()
+                except Exception:pass
                 self.set_status("Error en segundo plano: "+str(exc))
                 messagebox.showerror(tr(active),tr("Error en segundo plano: ")+tr_error(exc),parent=self.root)
                 return
@@ -2265,40 +2936,63 @@ class Studio:
             if not keep:self.lease.write({"role":"stopped","reason":"gui-exit"})
             self.lease.close()
         self.media.stop()
+        if systemd:
+            try:subprocess.run(review.service_command(app_command()),capture_output=True,text=True,timeout=6,check=True)
+            except (OSError,subprocess.SubprocessError):
+                messagebox.showerror("FuryTS61 UNO",tr("No se inició el servicio musical. Abre UNO para reintentar."),parent=self.root)
         if restart:
             if WINDOWS or getattr(sys,"frozen",False):
                 env=os.environ.copy();env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
                 try:subprocess.Popen(app_command(*sys.argv[1:]),env=env)
                 except OSError as exc:messagebox.showerror(tr("Error"),str(exc),parent=self.root)
             else:os.execv(sys.executable,[sys.executable]+sys.argv)
-        self.root.destroy()
+        console=getattr(self.root,"_diagnostic_console",None)
+        if not restart and console is not None and console.winfo_exists():
+            self.root.after(450,self.root.destroy)
+        else:self.root.destroy()
 
     def resume_music(self):
         try:
-            self.apply_profile(self.resume_profile);self.sync_ui()
-            if self.resume_profile.get("resume_mode")=="gamer":self.show_page("Gamer");self.start_gamer()
+            profile,self.resume_profile=self.resume_profile,None
+            if profile is None:return
+            self.apply_profile(profile);self.sync_ui()
+            if profile.get("resume_mode")=="gamer":self.show_page("Gamer");self.start_gamer()
             else:self.show_page("Música");self.start_audio()
         except (ValueError,TypeError,KeyError) as exc:self.set_status(str(exc))
 
     def run(self):
         self.root.protocol("WM_DELETE_WINDOW",self.close)
         self.root.after(2,self.tick)
-        if not self.demo:self.media.start()
-        if self.resume_profile is not None:self.root.after(300,self.resume_music)
-        else:self.root.after(300,self.connect)
-        self.root.mainloop()
+        if not self.demo:
+            self.media_preferences(save=False);self.presence.start()
+        self.root.after(300,self.connect)
+        try:self.root.mainloop()
+        finally:self.macro_runner.stop();self.presence.stop();self.media.stop();self.sound_session.stop()
+
+def setup_firmware_probe():
+    if startup_setup.device_present() is False:return hw.Report("absent")
+    lease=PlaybackLease()
+    try:
+        if not lease.acquire():return hw.Report("busy")
+        try:
+            with HIDPersistent() as device:return device.probe_firmware()
+        except PermissionError:return hw.Report("permission")
+        except Exception:return hw.Report("unknown")
+    finally:lease.close()
 
 def main():
     i18n.set_language(saved_language(CONFIG))
-    p=argparse.ArgumentParser(description=tr("FuryRGB TS61: iluminación del FuryCube RFG61"))
-    p.add_argument("command",nargs="?",choices=["gui","udev-rule","music-status","music-stop","playback-status","playback-stop","music-worker","device-info","self-test-media"],default="gui")
+    p=argparse.ArgumentParser(description=tr("FuryTS61 UNO: iluminación del FuryCube RFG61"))
+    p.add_argument("command",nargs="?",choices=["gui","udev-rule","udev-rule-gamer","music-status","music-stop","playback-status","playback-stop","music-worker","music-session","device-info","self-test-media"],default="gui")
     p.add_argument("--demo",action="store_true",help=tr("Simula el teclado (para probar la interfaz sin hardware)"))
     p.add_argument("--lease-fd",type=int,help=argparse.SUPPRESS)
     p.add_argument("--token",help=argparse.SUPPRESS)
+    p.add_argument("--advanced",action="store_true",help="Enable diagnostic output (no key or media contents)")
     a=p.parse_args()
-    if a.command=="udev-rule":
+    if a.advanced:diag.enable(stdout=True)
+    if a.command in ("udev-rule","udev-rule-gamer"):
         if WINDOWS:sys.exit("Windows uses the built-in HID driver; udev is Linux-only.")
-        print(UDEV);return
+        print(UDEV if a.command=="udev-rule" else hw.UDEV_GAMER);return
     if a.command=="self-test-media":
         from PIL import Image
         if WINDOWS:
@@ -2320,10 +3014,16 @@ def main():
     if a.command in ("music-status","music-stop","playback-status","playback-stop"):
         try:return background_command(a.command)
         except (OSError,ValueError,RuntimeError) as exc:sys.exit(tr_error(exc))
+    if a.command=="music-session":
+        try:return music_session()
+        except (OSError,ValueError,RuntimeError,KeyError) as exc:sys.exit(tr_error(exc))
     if a.command=="music-worker":
         if (not WINDOWS and a.lease_fd is None) or a.token is None:p.error("Internal worker requires a valid lease")
         return run_background_worker(a.lease_fd,a.token)
     if tk is None:sys.exit(tr("Falta tkinter. Instala Python con Tcl/Tk.") if WINDOWS else tr("Falta tkinter (en Arch/CachyOS: sudo pacman -S tk)"))
+    if not startup_setup.complete(CONFIG):
+        if not startup_setup.run_wizard(CONFIG,THEMES,DEFAULT_THEME,THEME_REVISION,i18n.LANG,saved_theme(),ASSETS,demo=a.demo,firmware_probe=setup_firmware_probe):return
+        i18n.set_language(saved_language(CONFIG))
     if a.demo:
         theme=saved_theme();apply_theme(theme);Studio(True,theme).run();return
     lease=PlaybackLease()

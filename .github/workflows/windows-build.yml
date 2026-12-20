@@ -22,7 +22,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run offline tests on Windows
         run: |
-          python -m py_compile furyrgb.py i18n.py windows_backend.py reactive.py windows_reactive.py song_colors.py now_playing.py color_wheel.py test_color_wheel.py ui_assets.py test_dashboard.py
+          python -m py_compile startup_setup.py test_startup_setup.py macro_studio.py test_macros.py smoothing.py test_smoothing.py furyrgb.py i18n.py windows_backend.py reactive.py windows_reactive.py song_colors.py now_playing.py color_wheel.py test_color_wheel.py ui_assets.py test_dashboard.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python test_studio.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -42,31 +42,44 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python test_dashboard.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -c "import hid, pyaudiowpatch, tkinter, PIL.Image, winrt.runtime, winrt.windows.media.control, winrt.windows.storage.streams"
+          python test_smoothing.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test_macros.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test_safety45.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test_review46.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test_hardware_setup.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test_startup_setup.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test_key_sounds.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import pygame, soundfile, numpy, hid, pyaudiowpatch, tkinter, PIL.Image, winrt.runtime, winrt.windows.media.control, winrt.windows.storage.streams"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build portable application
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onedir --console --name FuryRGB --add-data "assets:assets" --hidden-import hid --collect-all pyaudiowpatch --collect-all winrt --hidden-import PIL.Image --copy-metadata Pillow --copy-metadata hidapi --copy-metadata PyAudioWPatch furyrgb.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name FuryTS61-UNO --add-data "assets:assets" --hidden-import hid --collect-all pyaudiowpatch --collect-all winrt --hidden-import PIL.Image --copy-metadata Pillow --copy-metadata hidapi --copy-metadata PyAudioWPatch --collect-all pygame --collect-all _soundfile_data --copy-metadata pygame --copy-metadata soundfile furyrgb.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item LICENSE dist/FuryRGB/
-          Copy-Item README.md dist/FuryRGB/README.md
-          python windows_notices.py dist/FuryRGB/third-party-notices
+          Copy-Item LICENSE dist/FuryTS61-UNO/
+          Copy-Item README.md,README.es.md,README.pt-BR.md,TEST-REPORT-4.7.md dist/FuryTS61-UNO/
+          New-Item -ItemType Directory -Force dist/FuryTS61-UNO/docs/screenshots
+          Copy-Item docs/screenshots/home.png dist/FuryTS61-UNO/docs/screenshots/
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python windows_notices.py dist/FuryTS61-UNO/third-party-notices
       - name: Check executable and create ZIP
         shell: pwsh
         run: |
-          & dist/FuryRGB/FuryRGB.exe --help
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & dist/FuryRGB/FuryRGB.exe device-info
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & dist/FuryRGB/FuryRGB.exe self-test-media
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & dist/FuryRGB/FuryRGB.exe music-status
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path dist/FuryRGB -DestinationPath FuryRGB-Windows-x64.zip
+          foreach ($command in @("--help", "device-info", "self-test-media", "music-status")) {
+            $proc = Start-Process -FilePath "dist/FuryTS61-UNO/FuryTS61-UNO.exe" -ArgumentList $command -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+          }
+          Compress-Archive -Path dist/FuryTS61-UNO -DestinationPath FuryTS61-UNO-Windows-x64.zip
       - name: Upload reviewable Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FuryRGB-Windows-x64
-          path: FuryRGB-Windows-x64.zip
+          name: FuryTS61-UNO-Windows-x64
+          path: FuryTS61-UNO-Windows-x64.zip
           if-no-files-found: error

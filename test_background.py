@@ -15,7 +15,8 @@ def profile():
     return dict(map=f.DEFAULT_MAP.copy(), colors=["#102030"]*61,
                 brightness=40, audio_fps=60, audio_style="Espectro",
                 audio_colors=list(f.AUDIO_DEFAULTS), sensitivity=120, speed=90,
-                auto_cycle=False, cycle_secs=30, background_audio=True)
+                auto_cycle=False, cycle_secs=30, background_audio=True,
+                music_smooth=35, game_smooth=50)
 
 class FakeMonitor:
     def __init__(self,directory,fail=False):
@@ -39,6 +40,7 @@ class FakeLink:
         with (self.directory/"frames.log").open("a") as file:
             file.write(frame.hex()+"\n")
         self.previous=frame
+    def release(self):(self.directory/"native-restored").touch()
     def close(self):(self.directory/"hid-closed").touch()
 
 class FakeKeys:
@@ -136,8 +138,7 @@ def test_stop(root):
             assert proc.wait(timeout=5)==0
             state=lease.read()
             assert state["role"]=="stopped" and state["reason"]=="stop"
-            expected=f.frame_for(cfg["map"],cfg["colors"],cfg["brightness"]).hex()
-            assert (lease.directory/"frames.log").read_text().splitlines()[-1]==expected
+            assert (lease.directory/"native-restored").exists()
             assert lease.acquire()
             lease.close()
         finally:
@@ -178,7 +179,7 @@ def test_gamer(root):
             proc=launch_fake(lease,cfg,mode="gamer")
             lease.close()
             assert f.background_command("playback-stop")==0 and proc.wait(timeout=5)==0
-            assert (lease.directory/"frames.log").read_text().splitlines()[-1]==f.frame_for(cfg["map"],cfg["colors"],cfg["brightness"]).hex()
+            assert (lease.directory/"native-restored").exists()
         finally:
             if proc.poll() is None:proc.terminate();proc.wait(timeout=5)
             lease.close()

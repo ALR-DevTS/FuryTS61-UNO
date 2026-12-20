@@ -2,6 +2,7 @@
 
 Keep third-party imports lazy so Linux and the offline tests need no Windows wheels.
 """
+import diagnostics as diag
 import array
 import math
 import sys
@@ -58,6 +59,7 @@ class WindowsHIDTransport:
         # report-ID zero is required for writes to a device without report IDs.
         if self.device is None:
             raise RuntimeError("HID no conectado.")
+        diag.hid_tx(body)
         packet = (b"\x00" + body).ljust(65, b"\x00")
         if len(packet) != 65:
             raise RuntimeError("Envío HID incompleto")
@@ -74,6 +76,7 @@ class WindowsHIDTransport:
             data = data[1:]
         if len(data) != 64 or not data.startswith(expected):
             raise RuntimeError("Respuesta HID inesperada: " + data[:12].hex(" "))
+        diag.record("HID RX · 64 bytes · OK")
         return data
 
 
@@ -161,6 +164,7 @@ class WindowsAudioMonitor:
         return None
 
     def start(self):
+        diag.record("WASAPI loopback start")
         if self.audio_module is None:
             try:
                 import pyaudiowpatch

@@ -1,15 +1,124 @@
-# FuryRGB TS61
+# FuryTS61 UNO
 
-![FuryRGB 4.0 - Fury Command](docs/screenshots/home.png)
+## ⚠️ Risk warning
 
+**This project is EXPERIMENTAL and unofficial. It is not affiliated with FuryCube.**
+
+- I am not responsible for damage to your keyboard, including rendering it unusable.
+- Compatibility with every FuryCube TS61 is not guaranteed. Check first with `lsusb | grep 0603:0061`.
+- Use at your own risk. With stock firmware, only native lighting effects work; per-key RGB requires firmware modification.
+- Back up your original firmware before making any changes and keep a spare keyboard available.
+
+Independent physical recovery is NOT VERIFIED. This application update does not modify firmware. Windows is experimental and has not been tested on physical hardware.
 
 [English](README.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
+
+![Control center — screenshot from version 4.6](docs/screenshots/home.png)
+
+*Control center — screenshot from version 4.6*
+
+## What's new in 4.7 — Keyboard sounds
+
+- **Keyboard → Keyboard sounds**: eight original built-in sounds, including a cartoon fart, mechanical click, pop, bell, retro beep, bubble, laser and soft key.
+- Import a local audio file, preview it, adjust volume and explicitly enable sound for physical TS61 key presses. Stop it from the same dialog; sounds stop on exit or disconnect. No sound is enabled by default and no new keyboard event permission is installed automatically.
+- Audio import: WAV, MP3, OGG, Opus, FLAC, AIFF and other formats supported by SoundFile; optional FFmpeg expands support to M4A, AAC, WMA, WebM, CAF and more. Actual formats depend on the installed decoder. Clips are limited to three seconds in memory; no song, key or clip history is saved.
+- Linux sound output requires pygame. For Arch/CachyOS install optional dependencies with `sudo pacman -S --needed python-pygame python-soundfile ffmpeg`. Windows source installation includes pygame and SoundFile; FFmpeg is optional on PATH. Windows hardware and portable audio output remain untested.
+- Sounds are independent of RGB firmware and work with stock firmware when model-specific key input is available. Updated risk consent is required once in English, Spanish or Brazilian Portuguese.
+
+## What's new in 4.6 — Review and privacy
+
+- Extended [static audit](firmware/AUDIT.md): indirect deferred saving, addresses and unknown aliases. The earlier installer compared a complete device readback to the expected image before printing its target hash; this update has no new physical readback. No flash-backed profiles are implemented.
+- Diagnostic window opens **only** from the Console button or Advanced menu. `--advanced` enables terminal output only in a console-capable source launch. Legacy startup preference has no effect. Counters display total and last-second separately. The native-mode action queues an exit after an in-progress frame.
+- 30 FPS default, 60 recommended, 120 advanced; actual acknowledged changed frames per second are reported. USB reconnect resumes Music; hardware testing remains pending.
+- Advanced controls allow reading the current track and RAM artwork cache independently. Turning either artwork or metadata off stops new artwork requests; clearing discards current cache and refreshes if enabled. No on-disk artwork history. Covers exclude low-saturation/dark colors, blend over time, and fall back to the configured manual palette when absent. Audio spectrum mode remains separate.
+- FNF audio RGB delay is a saved manual 0–250 ms adjustment of the visual envelope only. It does not measure physical latency or change audio or actual keypresses.
+- Advanced → Start music service closes the GUI and requests a transient user-systemd service. Stop music service stops it. No login autostart; reopening UNO takes ownership back. Physical/systemd session testing is pending.
+- Optional 5-second Linux evdev event counter requires Gaming consent and stopped Gaming. It is **not USB polling rate**. Compatibility reports contain numeric USB descriptor fields, expected hashes (not a current readback) and current DFU presence; no serials or user paths. JSON import is bounded and validated; imported profiles cannot certify calibration or enable new media access.
+- Windows portable workflow builds a windowed app; use source Python for CLI stdout. Windows remains experimental and physically untested.
+
+
 
 Per-key RGB lighting controller for the **FuryCube TS61 / RFG61** keyboard on Linux and experimental Windows 10/11 (x64) support.
 
 **AI-assisted development:** this project was developed collaboratively by its human maintainer with assistance from ChatGPT and Claude (AI-generated and AI-edited code, firmware research, documentation and tests). The maintainer tested the custom firmware and lighting on one physical keyboard. The project is experimental, and AI assistance is not a guarantee of correctness, safety or compatibility.
 
 This is an independent, unofficial project. It is not affiliated with FuryCube, Westberry, OpenRGB, Roblox, OpenAI or Anthropic.
+
+**Warning:** supplied software is provided without warranty. Firmware modifications can render your keyboard unusable; hardware compatibility has only been tested on one unit. Do not flash firmware solely to install this application update.
+
+## What's new in 4.5 — Safety and stability
+
+- Read the [Stage 2 Hotfix audit](firmware/AUDIT.md): exact image hash, modified addresses, replacement-only diff, block bounds, and reviewed RAM/peripheral call paths. No complete proprietary firmware image is distributed. Independent physical bootloader recovery remains **unverified**; do not flash this update.
+- Runtime HID commands are checked against an exact allowlist, including packet length and block range. Diagnostic console counts command attempts by type and per last second; forbidden commands are blocked before USB and raise a visible alert. The trace is local to the active process. The renderer never automatically turns native lighting on; if off, turn it on from the keyboard first.
+- Closing UNO, stopping background playback or transferring ownership returns the keyboard to native mode when communication is possible. If explicitly continuing background playback, the worker re-enables custom mode; there may be a brief transition. A process crash or unplug cannot guarantee an exit acknowledgment. Firmware contains no new watchdog.
+- Default LED matrix is the stock 5×14 table at 0x5554, excluding holes; unchanged mapping from prior releases. New profiles target 30 FPS. 120 FPS is an advanced option with a confirmation warning. Existing profiles retain their selections.
+- GUI checks on reinsertion; an active music session can resume after a confirmed USB unplug, rechecking the protocol and sending a whole frame. Gamer is not automatically restarted after input disconnect. An optional user-systemd transient music service is documented below; no service is automatically installed or enabled.
+- Windows is experimental, **not tested with physical hardware**. This update has offline tests; a real hardware or systemd session is not yet verified.
+
+Check the supported model: `lsusb | grep 0603:0061`. USB ID alone does not establish exact firmware or board revision.
+
+### Optional Linux systemd user session (music only)
+
+First complete setup, save a valid music profile, exit UNO, and stop any existing background playback. From the cloned source directory, with the model connected or ready to reconnect, explicitly start a transient service:
+
+```bash
+systemd-run --user --unit=furyts61-uno-music --collect --working-directory="$PWD" /usr/bin/python3 "$PWD/furyrgb.py" music-session
+```
+
+For status and stop:
+```bash
+systemctl --user status furyts61-uno-music
+systemctl --user stop furyts61-uno-music
+```
+
+No root, no permanent unit, no login autostart and no keyboard event access. The exclusive device lease prevents racing another UNO session. The worker uses your saved music settings and pauses while the keyboard is absent, subject to the local audio/session permissions. This mode needs real-session testing; use the established detached mode if your systemd audio environment is incompatible.
+
+## What's new in 4.4 — Hardware setup and diagnostics
+
+- Setup reads the native status first, then checks the custom RGB protocol using read-only HID requests. A valid response confirms protocol compatibility, **not** an exact firmware hash. If custom compatibility cannot be confirmed, only native effects are enabled. No firmware flashing, backup extraction or writes to flash are offered in setup.
+- Linux permissions are separated: rule 1 identifies the USB HID device, rule 2 grants the active session access to its vendor RGB interface, and optional rule 3 grants access to TS61 keyboard events for Gaming. Setup explains and copies only explicitly approved commands; it never runs sudo. Windows uses its existing HID driver. Gaming additionally requires explicit consent within the app, including for background playback.
+- Open **Advanced → Guided calibration** to test one dim LED at a time (0–115) and confirm its physical key. Confirm all 61 keys before saving; cancellation preserves the previous mapping. The calibrated status is based on user confirmation, not automatic physical detection. Never calibrate in demo expecting a real device.
+- Open **Advanced → Diagnostic console**, or launch the source with `python3 furyrgb.py --advanced` to see the current process's diagnostic trace on stdout. It is a read-only, bounded in-memory trace of instrumented commands, HID headers and operation results, not a shell or complete system/worker log. No key values, passwords, macro contents or media metadata are recorded by the console.
+- Existing profiles are preserved. Upgrading from 4.3 presents the revised setup once. Use Help → Restart initial setup to revisit it.
+
+**Firmware changes remain separate.** For actual firmware maintenance, do not attempt firmware maintenance without a manufacturer-documented hardware-specific procedure and independently verified recovery. The setup never flashes.
+
+## What's new in 4.3
+
+- First-run setup: an explicit unofficial-project, AI assistance and firmware-risk notice, with a required acknowledgement before the main UI opens. Choose English, Spanish or Brazilian Portuguese, one of 11 themes, and white/orange or black/red keyboard artwork.
+- The welcome screen shows a short eased animation after saving. Setup does not reappear on ordinary launches. Choose **Restart initial setup** on Home or in Help to repeat it without erasing RGB mappings, macros or profiles. Closing setup before accepting does not activate keyboard control.
+- Home can change the static keyboard illustration without changing physical lighting. Both transparent device images are based on supplied photos (AI-assisted cutouts); they are not live RGB previews.
+- USB presence is checked separately from protocol compatibility; disconnected devices display a warning. Attach a compatible keyboard and use Connect to verify the custom protocol.
+- Player-provided album covers now display next to the current song. Linux uses MPRIS/playerctl, Windows uses WinRT thumbnails. Images are bounded, cached in memory, and never recorded or uploaded. Only local art or the existing supported artwork URLs are used; not every player exposes artwork.
+- Macros and RGB remain available on both platform backends. Actual Windows keyboard and media sessions still need hardware testing; no firmware changes.
+
+## What's new in 4.2
+
+- **FuryTS61 UNO** is the new display name of FuryRGB TS61. The repository URL, Linux launcher, and profile/runtime storage paths are unchanged for compatibility.
+- **Macros & AFK** offers an explicitly started local key sequencer. Choose the WASD repeat preset or enter a sequence such as `CTRL+SHIFT+S, ENTER`. Set key hold time, interval, and one-shot or repeat. Press Stop or return to the UNO window to cancel; normal app closure also stops playback. No macro runs at startup or in the background after closing the app.
+- All macro settings are saved in the profile. Demo mode never sends real keystrokes. Use only in applications where automation is allowed. No firmware changes.
+
+### Optional macro setup
+
+RGB features do not require the optional macro dependency or virtual input permission. Linux uses [uinput](https://kernel.org/doc/html/latest/input/uinput.html) via python-evdev. On Arch/CachyOS, if you choose to enable this feature:
+
+```bash
+sudo pacman -S --needed python-evdev acl
+sudo modprobe uinput
+sudo setfacl -m "u:$USER:rw" /dev/uinput
+```
+
+This grants **your user** access to the virtual input device for the current device lifetime; other processes running as your user can also use it. Do not execute UNO as root. Stop macros and close the app before revoking the temporary grant with `sudo setfacl -x "u:$USER" /dev/uinput`. The ACL may disappear on reboot or device recreation. On Windows the app uses the standard [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) API without elevation; protected applications may reject it. There is no bypass. Windows and genuine input on both platforms still require physical-session testing.
+
+**Use:** Open Macros & AFK, choose WASD, press Start, confirm and switch to an allowed target within three seconds. To stop, return to UNO, click Stop, or close it normally. A forcibly terminated Windows process may not release a synthetic held key; use normal Stop/Close. Only RGB playback remains eligible for background worker mode.
+
+## What's new in 4.1
+
+- **RGB smoothing (0–100%)** in Music. Softens transitions using elapsed-time RGB interpolation rather than changing the animation speed or FPS target.
+- **Fade smoothing (0–100%)** in Gaming. Rising RGB channels respond immediately; falling channels fade smoothly, including FNF. Start at 35–50% and adjust to taste. 0% preserves the original behavior.
+- **FNF lane keys can be typed directly** in editable fields (e.g. `D`, `F`, `J`, `K`); dropdowns remain optional. Modifiers accept `Ctrl L/R`, `Shift L/R`, and `Alt L/R`; invalid or repeated physical keys are rejected.
+- Both smoothing controls are saved in profiles and also used by background playback on Linux and Windows. Existing profiles default to 0%. Hardware updates are still limited by the selected FPS and actual USB throughput; native firmware effects are unchanged.
+- No firmware update needed for users already running the required compatible custom firmware. Windows physical testing is still pending.
 
 ## What's new in 4.0
 
@@ -30,11 +139,11 @@ This update does not modify firmware. The Windows backend remains experimental u
 ## Features
 
 - 61-key painting editor with brush, eraser, eyedropper, fill, gradients, group selection, undo and redo.
-- 76 categorized music visualizers with manual or automatic palettes, sensitivity, animation speed and automatic effect cycling.
+- 86 categorized music visualizers with manual or automatic palettes, sensitivity, animation speed and automatic effect cycling.
 - 28 Gaming effects reacting to physical TS61 key presses, including five FNF variants with four configurable keys, independent lane colors, and idle brightness.
 - Album artwork colors when the current media session exposes a cover; automatic audio-driven colors as a fallback. Works with background music mode too.
 - Gaming and music share the configurable hardware FPS target; the UI preview redraws at 10 FPS to reduce rendering load.
-- 10 interface themes with preview cards, including Violet, OLED, Light and Retro Blocks.
+- 11 interface themes with preview cards, including Violet, OLED, Light and Retro Blocks.
 - English, Spanish and Brazilian Portuguese interface languages, saved in your profile.
 - Selectable 10–120 FPS hardware update target. Actual throughput depends on the keyboard and USB acknowledgments; 60/120 FPS are not guaranteed.
 - JSON profiles, physical LED map calibration, and built-in keyboard effects.
@@ -69,7 +178,7 @@ Version 3.5 was built successfully by GitHub Actions. The new 3.9 modules have o
 
 An Arch package recipe for `furyrgb-ts61` is available as a release asset. It installs only the desktop application, its launcher, icon, documentation and a narrowly scoped udev rule. It does **not** install or flash any firmware. Compatible firmware is still required to control physical LEDs, while demo mode works without a keyboard.
 
-**AUR status:** publication is pending. Until the AUR listing is available, download `furyrgb-ts61-aur.zip` from the v4.0 release (when the new assets are published), then build it locally as your normal user:
+**AUR status:** publication is pending. Until the AUR listing is available, download `furyrgb-ts61-aur.zip` from the v4.7 release (when the new assets are published), then build it locally as your normal user:
 
 ```bash
 sudo pacman -S --needed base-devel
@@ -79,7 +188,7 @@ makepkg -si
 furyrgb-ts61 --demo
 ```
 
-Reconnect the keyboard if you already have compatible firmware, then open FuryRGB TS61 from your applications menu or run `furyrgb-ts61` without sudo.
+Reconnect the keyboard if you already have compatible firmware, then open FuryTS61 UNO from your applications menu or run `furyrgb-ts61` without sudo.
 
 After the package has actually been published in the AUR, installation will also be possible with `yay -S furyrgb-ts61` or `paru -S furyrgb-ts61`.
 
@@ -110,12 +219,21 @@ sudo apt install python3 python3-tk pulseaudio-utils playerctl python3-pil
 
 ### 3. Set device permissions (hardware mode only)
 
-The rule targets the vendor HID interface 02 of USB device `0603:0061` and, for Gaming, its keyboard event interfaces only. Update the rule and reconnect after upgrading from 3.5. This grants the active local user access only to input from this model; never add yourself to the global input group for FuryRGB.
+The base rules target the vendor HID interface 02 of USB device `0603:0061`. They do not grant keyboard event access. Only install the optional Gaming rule if you want reactive key lighting. Do not join the global input group.
 
 ```bash
-python3 furyrgb.py udev-rule | sudo tee /etc/udev/rules.d/70-furyrgb.rules
+python3 furyrgb.py udev-rule | sudo tee /etc/udev/rules.d/70-furyts61-uno.rules
 sudo udevadm control --reload-rules
 ```
+
+Optional Gaming permission (separate from RGB; opt in inside UNO as well):
+
+```bash
+python3 furyrgb.py udev-rule-gamer | sudo tee /etc/udev/rules.d/71-furyts61-uno-gamer.rules
+sudo udevadm control --reload-rules
+```
+
+Upgrade: overwrite old combined rules with the base-only rule. To revoke kernel Gaming access, remove the optional rule, reload udev and reconnect; check for old combined rules (including 70-furyrgb.rules and 70-furyrgb-ts61.rules). Turning Gaming off in UNO does not uninstall rules.
 
 Reconnect the keyboard. A local active session is needed for `uaccess`. Do not launch the GUI with sudo: the audio connection belongs to your user session.
 
@@ -143,16 +261,16 @@ ordinary application operation.
 A GitHub Actions workflow (`windows-build.yml`) builds a portable x64 ZIP on a
 Windows runner. Once a build has completed, download the artifact from the
 repository's Actions page or a verified release asset. Extract the complete ZIP
-and run `FuryRGB.exe` inside the extracted folder. Keep the companion
+and run `FuryTS61-UNO.exe` inside the extracted folder. Keep the companion
 `_internal` directory next to the executable. The console-enabled executable
 supports both the GUI and diagnostic commands.
 
 Use PowerShell in that folder:
 
 ```powershell
-.\FuryRGB.exe --demo
-.\FuryRGB.exe device-info
-.\FuryRGB.exe
+.\FuryTS61-UNO.exe --demo
+.\FuryTS61-UNO.exe device-info
+.\FuryTS61-UNO.exe
 ```
 
 The device-info command lists matching vendor HID interfaces without opening or
@@ -179,8 +297,8 @@ playback state are stored beneath `%LOCALAPPDATA%\FuryRGB`.
 The portable executable can query or stop background playback using:
 
 ```powershell
-.\FuryRGB.exe music-status
-.\FuryRGB.exe music-stop
+.\FuryTS61-UNO.exe music-status
+.\FuryTS61-UNO.exe music-stop
 ```
 
 For source use, prefix the corresponding commands with
@@ -238,7 +356,7 @@ In Music or Gaming → Color source:
   accent palette. FNF Music also reacts to audio loudness with manual colors.
   Manual lane colors are preserved when switching sources.
 
-On Linux, artwork requires `playerctl` (MPRIS) and Pillow. FuryRGB accepts local
+On Linux, artwork requires `playerctl` (MPRIS) and Pillow. FuryTS61 UNO accepts local
 artwork files and HTTPS artwork URLs only from an allowlist of common music and
 video CDNs; it does not send audio or track metadata to any search service.
 On Windows, WinRT's system media session supplies the thumbnail; the portable
@@ -265,7 +383,7 @@ brightness, sensitivity, animation speed, FPS target, automatic cycling, and col
 There may be a brief interruption while input, audio and HID are transferred. Gaming preserves its lane configuration; it does not persist recent key events. No
 preview window or Tk event loop runs in the background.
 
-Reopen FuryRGB to resume control automatically; click Stop to restore the editor
+Reopen FuryTS61 UNO to resume control automatically; click Stop to restore the editor
 colors, or continue with a different effect. Reopening also transfers
 the audio connection, so it may briefly interrupt the effect. Disable the checkbox
 to end the chosen effect when the window closes. Demo mode never launches a background
@@ -289,7 +407,7 @@ Profiles are stored in `~/.config/furyrgb/studio.json` or `$XDG_CONFIG_HOME/fury
 
 ## Troubleshooting
 
-- **Keyboard not detected:** run `lsusb -d 0603:0061` on Linux or `FuryRGB.exe device-info` on Windows, connect only one RFG61 and reopen the app.
+- **Keyboard not detected:** run `lsusb -d 0603:0061` on Linux or `FuryTS61-UNO.exe device-info` on Windows, connect only one RFG61 and reopen the app.
 - **Permission denied:** on Linux install the udev rule, reconnect and use an active local session. On Windows close other keyboard-control utilities and reconnect; do not replace the HID driver.
 - **Custom mode rejected:** confirm the compatible Stage 2 Hotfix is installed. Never try random commands.
 - **No audio:** on Linux check `pactl get-default-sink` and `pactl list short sources`; on Windows ensure the default output is active and restart the visualizer.
@@ -326,7 +444,7 @@ The tests cover the simulated HID protocol, frame construction, theme palettes, 
 
 ## License
 
-The project's original source code is released under the [MIT License](LICENSE). It does not grant any rights to proprietary vendor firmware, third-party code, device backups or trademarks. No proprietary firmware images or private device backups are distributed. Users must keep their own backups private. The project wordmark is supplied as part of FuryRGB TS61; it is not licensed as software under MIT.
+The project's original source code is released under the [MIT License](LICENSE). It does not grant any rights to proprietary vendor firmware, third-party code, device backups or trademarks. No proprietary firmware images or private device backups are distributed. Users must keep their own backups private. The project wordmark is supplied as part of FuryTS61 UNO; it is not licensed as software under MIT.
 
 ## Contributing
 

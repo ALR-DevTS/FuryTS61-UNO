@@ -8,6 +8,99 @@ LANG = "en"
 # Canonical Spanish string | English | Brazilian Portuguese.
 # Keep the source keys stable, including when adding new translations.
 _ROWS = """
+No se pudo confirmar el retorno al modo nativo. Reconecta el teclado.|Could not confirm return to native mode. Reconnect the keyboard.|Não foi possível confirmar o retorno ao modo nativo. Reconecte o teclado.
+Comandos totales (último segundo):|Total commands (last second):|Comandos totais (último segundo):
+Windows experimental, sin probar en hardware|Experimental Windows, not hardware-tested|Windows experimental, não testado em hardware
+120 FPS · Avanzado|120 FPS · Advanced|120 FPS · Avançado
+120 FPS aumenta el tráfico USB y el uso de CPU. No se garantiza esa velocidad. ¿Continuar?|120 FPS increases USB traffic and CPU use. This speed is not guaranteed. Continue?|120 FPS aumenta o tráfego USB e o uso de CPU. Essa velocidade não é garantida. Continuar?
+Enciende la iluminación desde el teclado antes de iniciar RGB.|Turn on keyboard lighting before starting RGB.|Ligue a iluminação pelo teclado antes de iniciar RGB.
+Esperando que se reconecte el TS61…|Waiting for TS61 reconnection…|Aguardando a reconexão do TS61…
+RGB individual compatible (protocolo confirmado, no hash).|Per-key RGB compatible (protocol verified, not hash).|RGB por tecla compatível (protocolo verificado, não hash).
+Solo efectos nativos. Firmware personalizado no confirmado.|Native effects only. Custom firmware not confirmed.|Somente efeitos nativos. Firmware personalizado não confirmado.
+No se pudo verificar el estado del firmware.|Could not verify firmware status.|Não foi possível verificar o firmware.
+Sin permiso para acceder al HID.|HID access denied.|Sem permissão para acessar o HID.
+Teclado no conectado.|Keyboard not connected.|Teclado desconectado.
+Teclado ocupado. Detén la reproducción y vuelve a comprobar.|Keyboard busy. Stop playback and check again.|Teclado ocupado. Pare a reprodução e verifique novamente.
+Modo demostración: firmware simulado.|Demo mode: simulated firmware.|Modo demonstração: firmware simulado.
+Comprobando firmware…|Checking firmware…|Verificando firmware…
+Comprobar firmware|Check firmware|Verificar firmware
+Permisos de hardware|Hardware permissions|Permissões de hardware
+Avanzado|Advanced|Avançado
+Consola de diagnóstico|Diagnostic console|Console de diagnóstico
+Solo lectura. No se registran teclas, contraseñas ni canciones.|Read-only. No keystrokes, passwords or songs are logged.|Somente leitura. Teclas, senhas e músicas não são registradas.
+El asistente no instala permisos ni flashea firmware. Los comandos requieren tu autorización manual.|Setup does not install permissions or flash firmware. Commands require your manual approval.|O assistente não instala permissões nem grava firmware. Os comandos exigem sua autorização manual.
+Regla 1: identifica el dispositivo HID USB. Regla 2: permite acceder solo a la interfaz RGB 02 del TS61 durante tu sesión.|Rule 1: identifies the USB HID device. Rule 2: grants access only to TS61 RGB interface 02 during your session.|Regra 1: identifica o dispositivo USB HID. Regra 2: permite acessar apenas a interface RGB 02 do TS61 durante sua sessão.
+Permitir que la app controle la iluminación del TS61 (sin acceso a teclas)|Allow the app to control TS61 lighting (no key access)|Permitir que o app controle a iluminação do TS61 (sem acesso às teclas)
+Regla 3 (opcional): permite leer las pulsaciones del TS61 para Gamer. No se almacenan. Desactivarla en UNO no revoca reglas ya instaladas.|Rule 3 (optional): allows reading TS61 key events for Gaming. They are not stored. Turning it off in UNO does not remove installed rules.|Regra 3 (opcional): permite ler os eventos das teclas do TS61 para Gamer. Não são armazenados. Desativar no UNO não remove regras instaladas.
+Windows usa su controlador HID. No necesita reglas udev.|Windows uses its HID driver. No udev rules are needed.|Windows usa seu driver HID. Não precisa de regras udev.
+Permitir entrada de teclas solo para Gamer|Allow key input only for Gaming|Permitir entrada de teclas apenas para Gamer
+Abrir consola de diagnóstico al iniciar|Open diagnostic console on startup|Abrir console de diagnóstico ao iniciar
+Calibrar al conectar un firmware compatible|Calibrate when compatible firmware connects|Calibrar ao conectar firmware compatível
+Copia las instrucciones, ejecútalas en tu terminal y reconecta el teclado. Para revocar Gamer, elimina su regla opcional y recarga udev.|Copy the instructions, run them in your terminal, and reconnect. To revoke Gaming access, remove its optional rule and reload udev.|Copie as instruções, execute no terminal e reconecte. Para revogar Gamer, remova a regra opcional e recarregue o udev.
+Si actualizas, revisa las reglas antiguas 70-furyrgb.rules y 70-furyrgb-ts61.rules; pueden conservar permisos Gamer.|If upgrading, review old rules 70-furyrgb.rules and 70-furyrgb-ts61.rules; they may retain Gaming permissions.|Ao atualizar, revise regras antigas 70-furyrgb.rules e 70-furyrgb-ts61.rules; podem manter permissões Gamer.
+Comandos copiados|Commands copied|Comandos copiados
+Copiar comandos autorizados|Copy approved commands|Copiar comandos autorizados
+Copiar regla RGB|Copy RGB rule|Copiar regra RGB
+Copiar regla Gamer|Copy Gaming rule|Copiar regra Gamer
+Copiar revocación Gamer|Copy Gaming revocation|Copiar revogação Gamer
+Gamer necesita leer las pulsaciones del TS61. No se guardan. ¿Permitir?|Gaming needs to read TS61 key events. They are not saved. Allow?|Gamer precisa ler eventos de teclas do TS61. Não são salvos. Permitir?
+Calibración guiada|Guided calibration|Calibração guiada
+61 LEDs confirmados|61 LEDs confirmed|61 LEDs confirmados
+Mapa sin calibrar|Uncalibrated map|Mapa não calibrado
+Prueba el índice. Confirma únicamente si se ilumina la tecla indicada.|Test the index. Confirm only if the indicated key lights up.|Teste o índice. Confirme apenas se a tecla indicada acender.
+Confirmar y siguiente|Confirm and next|Confirmar e avançar
+LED confirmado por HID; verifica la tecla físicamente.|HID acknowledged LED; check the physical key.|LED confirmado por HID; verifique a tecla física.
+Prueba un LED sin confirmar.|Test an unconfirmed LED.|Teste um LED ainda não confirmado.
+LED inválido, ya confirmado o teclado desconectado.|Invalid or already confirmed LED, or keyboard disconnected.|LED inválido, já confirmado ou teclado desconectado.
+Probando índice…|Testing index…|Testando índice…
+Blanco|White|Branco
+Negro|Black|Preto
+Color del teclado|Keyboard color|Cor do teclado
+Configuración inicial|First-time setup|Configuração inicial
+Proyecto no oficial|Unofficial project|Projeto não oficial
+Este software NO está asociado con FuryCube.|This software is NOT affiliated with FuryCube.|Este software NÃO é associado à FuryCube.
+FuryTS61 UNO es un proyecto independiente y experimental, desarrollado con ayuda de IA. No cuenta con garantía. Modificar el firmware puede dejar el teclado inutilizable.|FuryTS61 UNO is an independent experimental project developed with AI assistance. It comes without warranty. Firmware modifications can render the keyboard unusable.|FuryTS61 UNO é um projeto independente e experimental, desenvolvido com ajuda de IA. Não possui garantia. Modificar o firmware pode inutilizar o teclado.
+He leído y entiendo el aviso|I have read and understand the notice|Li e compreendi o aviso
+Personaliza tu experiencia|Customize your experience|Personalize sua experiência
+Continuar|Continue|Continuar
+Vista del teclado|Keyboard preview|Prévia do teclado
+Bienvenido a FuryTS61 UNO|Welcome to FuryTS61 UNO|Bem-vindo ao FuryTS61 UNO
+Configuración guardada|Settings saved|Configuração salva
+Tus perfiles RGB se conservan.|Your RGB profiles are preserved.|Seus perfis RGB são preservados.
+Configuración inválida.|Invalid settings.|Configuração inválida.
+Teclado detectado por USB.|Keyboard detected over USB.|Teclado detectado por USB.
+Comprobando conexión del teclado…|Checking keyboard connection…|Verificando conexão do teclado…
+Tu teclado no está conectado. Conéctalo para obtener todas las funciones de esta app no oficial.|Your keyboard is not connected. Connect it to access all features of this unofficial app.|Seu teclado não está conectado. Conecte-o para usar todos os recursos deste aplicativo não oficial.
+Teclado detectado. Pulsa Conectar para verificar la compatibilidad.|Keyboard detected. Click Connect to verify compatibility.|Teclado detectado. Clique em Conectar para verificar a compatibilidade.
+Reiniciar pantalla de inicio|Restart initial setup|Reiniciar configuração inicial
+Volverás a configurar el idioma, color del teclado y tema. Tus perfiles y mapa RGB se conservarán. ¿Continuar?|Set your language, keyboard color and theme again. Your RGB profiles and map will be preserved. Continue?|Configure novamente o idioma, a cor do teclado e o tema. Seus perfis e mapa RGB serão preservados. Continuar?
+Cambia a la aplicación de destino antes de iniciar.|Switch to the target application before starting.|Mude para o aplicativo de destino antes de iniciar.
+Macros y AFK|Macros & AFK|Macros e AFK
+Secuencia de teclas|Key sequence|Sequência de teclas
+Control de macros|Macro controls|Controles de macro
+Escribe teclas separadas por comas y combinaciones con +.|Type comma-separated keys and use + for combinations.|Digite teclas separadas por vírgulas e use + para combinações.
+Tiempo pulsado|Key hold time|Tempo pressionado
+Pausa entre pulsaciones|Pause between keys|Pausa entre teclas
+Repetir hasta detener|Repeat until stopped|Repetir até parar
+▶ Iniciar macro|▶ Start macro|▶ Iniciar macro
+■ Detener macro|■ Stop macro|■ Parar macro
+Macro detenida|Macro stopped|Macro parada
+Iniciando macro…|Starting macro…|Iniciando macro…
+Inicia en {n} s|Starts in {n} s|Começa em {n} s
+Macro activa · {key}|Macro active · {key}|Macro ativa · {key}
+Error de macro: |Macro error: |Erro de macro: 
+Cambia a la aplicación de destino durante la cuenta regresiva. Regresa a esta ventana para detener la macro; cerrar UNO también la detiene.|Switch to the target application during countdown. Return here to stop the macro; closing UNO stops it too.|Mude para o aplicativo de destino durante a contagem. Volte aqui para parar a macro; fechar o UNO também a interrompe.
+Solo en aplicaciones donde esté permitido. No se graban pulsaciones.|Use only where permitted. Keystrokes are not recorded.|Use apenas onde for permitido. As teclas não são gravadas.
+Modo demostración: no se envían teclas reales.|Demo mode: no real keys are sent.|Modo demonstração: nenhuma tecla real é enviada.
+Se enviarán teclas a la ventana activa tras 3 segundos. ¿Iniciar?|Keys will be sent to the active window after 3 seconds. Start?|Teclas serão enviadas à janela ativa após 3 segundos. Iniciar?
+Secuencia de macros inválida.|Invalid macro sequence.|Sequência de macros inválida.
+Falta python-evdev.|python-evdev is missing.|python-evdev está ausente.
+Sin permiso para /dev/uinput. Consulta el README.|Permission denied for /dev/uinput. See README.|Sem permissão para /dev/uinput. Consulte o README.
+Windows rechazó la entrada simulada.|Windows rejected simulated input.|O Windows rejeitou a entrada simulada.
+Suelta las teclas físicas antes de iniciar la macro.|Release physical keys before starting the macro.|Solte as teclas físicas antes de iniciar a macro.
+Sistema de macros no disponible.|Macro system unavailable.|Sistema de macros indisponível.
+Ya hay una macro activa.|A macro is already active.|Já há uma macro ativa.
+Esperando que se suelten las teclas…|Waiting for keys to be released…|Aguardando as teclas serem soltas…
 Fury Command|Fury Command|Fury Command
 Inicio|Home|Início
 Centro de control|Control center|Central de controle
@@ -111,6 +204,10 @@ Origen de los colores|Color source|Fonte das cores
 Paleta activa: |Active palette: |Paleta ativa: 
 Efectos reactivos|Reactive effects|Efeitos reativos
 Duración del efecto|Effect duration|Duração do efeito
+Fluidez RGB|RGB smoothing|Suavização RGB
+Fluidez del desvanecimiento|Fade smoothing|Suavização do desvanecimento
+Escribe una tecla por carril (ej. D, F, J, K). Para modificadores, usa Ctrl L/R, Shift L/R o Alt L/R.|Type one key per lane (e.g. D, F, J, K). For modifiers, use Ctrl L/R, Shift L/R or Alt L/R.|Digite uma tecla por faixa (ex.: D, F, J, K). Para modificadores, use Ctrl L/R, Shift L/R ou Alt L/R.
+Tecla FNF inválida: {key}. Escribe una tecla física del TS61.|Invalid FNF key: {key}. Type a physical TS61 key.|Tecla FNF inválida: {key}. Digite uma tecla física do TS61.
 Fondo del editor|Editor background|Fundo do editor
 Colores reactivos|Reactive colors|Cores reativas
 Color A|Color A|Cor A
@@ -132,13 +229,13 @@ Formato de audio no compatible.|Unsupported audio format.|Formato de áudio não
 Falta tkinter. Instala Python con Tcl/Tk.|Tkinter is missing. Install Python with Tcl/Tk.|Tkinter ausente. Instale o Python com Tcl/Tk.
 Seguir al cerrar la ventana|Keep playing when window closes|Continuar ao fechar a janela
 El directorio de reproducción no es privado.|The playback directory is not private.|O diretório de reprodução não é privado.
-No ejecutes FuryRGB como root.|Do not run FuryRGB as root.|Não execute o FuryRGB como root.
+No ejecutes FuryTS61 UNO como root.|Do not run FuryTS61 UNO as root.|Não execute o FuryTS61 UNO como root.
 El visualizador en segundo plano terminó.|The background visualizer exited.|O visualizador em segundo plano foi encerrado.
 El visualizador en segundo plano no respondió.|The background visualizer did not respond.|O visualizador em segundo plano não respondeu.
-FuryRGB ya está abierto.|FuryRGB is already open.|O FuryRGB já está aberto.
+FuryTS61 UNO ya está abierto.|FuryTS61 UNO is already open.|O FuryTS61 UNO já está aberto.
 Error en segundo plano: |Background error: |Erro em segundo plano: 
 No hay visualizador en segundo plano.|No background visualizer is running.|Não há visualizador em segundo plano.
-FuryRGB está abierto; utiliza el botón Detener.|FuryRGB is open; use the Stop button.|O FuryRGB está aberto; use o botão Parar.
+FuryTS61 UNO está abierto; utiliza el botón Detener.|FuryTS61 UNO is open; use the Stop button.|O FuryTS61 UNO está aberto; use o botão Parar.
 Visualizador en segundo plano: {effect} · {fps} FPS|Background visualizer: {effect} · {fps} FPS|Visualizador em segundo plano: {effect} · {fps} FPS
 Visualizador en segundo plano detenido.|Background visualizer stopped.|Visualizador em segundo plano parado.
 Iluminación|Lighting|Iluminação
@@ -255,7 +352,7 @@ Ajustes de audio inválidos|Invalid audio settings|Configurações de áudio inv
 Perfil JSON|JSON profile|Perfil JSON
 Perfil exportado|Profile exported|Perfil exportado
 Perfil cargado|Profile loaded|Perfil carregado
-FuryRGB TS61 · Apariencia|FuryRGB TS61 · Appearance|FuryRGB TS61 · Aparência
+FuryTS61 UNO · Apariencia|FuryTS61 UNO · Appearance|FuryTS61 UNO · Aparência
 Elige tu tema|Choose your theme|Escolha seu tema
 La apariencia no cambia los colores físicos del teclado.|Appearance does not change the keyboard's physical colors.|A aparência não altera as cores físicas do teclado.
 Aplicar tema|Apply theme|Aplicar tema
@@ -291,7 +388,7 @@ Probando índice {n}…|Testing index {n}…|Testando índice {n}…
 Efecto {n}|Effect {n}|Efeito {n}
 Efecto nativo {n:02d}|Native effect {n:02d}|Efeito nativo {n:02d}
 Música activa · {real:.0f}/{target} FPS enviados|Music active · {real:.0f}/{target} FPS sent|Música ativa · {real:.0f}/{target} FPS enviados
-FuryRGB TS61: iluminación del FuryCube RFG61|FuryRGB TS61: lighting for the FuryCube RFG61|FuryRGB TS61: iluminação do FuryCube RFG61
+FuryTS61 UNO: iluminación del FuryCube RFG61|FuryTS61 UNO: lighting for the FuryCube RFG61|FuryTS61 UNO: iluminação do FuryCube RFG61
 Simula el teclado (para probar la interfaz sin hardware)|Simulate the keyboard (test the interface without hardware)|Simula o teclado (teste a interface sem hardware)
 Falta tkinter (en Arch/CachyOS: sudo pacman -S tk)|Tkinter is missing (Arch/CachyOS: sudo pacman -S tk)|Tkinter ausente (Arch/CachyOS: sudo pacman -S tk)
 Espectro|Spectrum|Espectro
@@ -372,6 +469,29 @@ Original|Original|Original
 Sakura|Sakura|Sakura
 Horizontal|Horizontal|Horizontal
 Vertical|Vertical|Vertical
+Consola|Console|Console
+Comando|Command|Comando
+Acumulado|Total|Acumulado
+Por segundo|Per second|Por segundo
+60 FPS recomendado · 120 avanzado|60 FPS recommended · 120 advanced|60 FPS recomendado · 120 avançado
+Leer canción actual|Read current track|Ler música atual
+Portadas y caché en RAM|Artwork and RAM cache|Capas e cache na RAM
+Limpiar caché de portadas|Clear artwork cache|Limpar cache de capas
+Copiar informe de compatibilidad|Copy compatibility report|Copiar relatório de compatibilidade
+Medir eventos de teclado|Measure keyboard events|Medir eventos do teclado
+Activar servicio musical|Start music service|Ativar serviço musical
+Desactivar servicio musical|Stop music service|Desativar serviço musical
+Retardo RGB de audio FNF|FNF audio RGB delay|Atraso RGB de áudio FNF
+Informe copiado|Report copied|Relatório copiado
+Servicio systemd solo en Linux real.|Systemd service is available only on actual Linux.|Serviço systemd disponível apenas no Linux real.
+Se cerrará la ventana y continuará la música. No se activa al iniciar sesión.|The window will close and music lighting will continue. No login autostart.|A janela fechará e a iluminação musical continuará. Sem início automático.
+Servicio musical detenido|Music service stopped|Serviço musical encerrado
+No se pudo detener el servicio musical|Could not stop music service|Não foi possível encerrar o serviço musical
+No se inició el servicio musical. Abre UNO para reintentar.|Music service did not start. Open UNO to retry.|O serviço musical não iniciou. Abra UNO para tentar novamente.
+Activa el permiso Gamer en Linux y detén Gamer antes de medir.|Enable Gaming permission on Linux and stop Gaming before measuring.|Ative a permissão Gamer no Linux e pare Gamer antes de medir.
+Pulsa teclas durante 5 segundos. Solo se cuentan eventos; no es la tasa USB real.|Press keys for 5 seconds. Only events are counted; this is not the USB polling rate.|Pressione teclas por 5 segundos. Apenas eventos são contados; não é a taxa USB real.
+Entrada evdev no disponible.|evdev input unavailable.|Entrada evdev indisponível.
+Eventos observados: {rate:.1f}/s (no polling USB)|Observed events: {rate:.1f}/s (not USB polling)|Eventos observados: {rate:.1f}/s (não é polling USB)
 """
 TRANSLATIONS = {"en": {}, "pt_BR": {}}
 for _row in _ROWS.strip("\n").splitlines():
@@ -394,6 +514,11 @@ TRANSLATIONS["pt_BR"].update({
     _CALIB: "1. Selecione uma tecla no teclado acima.\n2. Clique em Testar índice: um LED acenderá com brilho baixo.\n3. Se for a tecla errada, altere o índice usando ◀ ▶ até encontrar a correta.\n4. Clique em Atribuir à tecla e repita.\n\nAs alterações são salvas automaticamente no perfil.",
     _HELP: "B Pincel · E Borracha · I Conta-gotas · G Preenchimento · S Seleção · D Gradiente\n\nBotão direito em uma tecla: conta-gotas\nCtrl+Z / Ctrl+Y: desfazer / refazer\nCtrl+A: selecionar tudo\nCtrl+Enter: aplicar ao teclado\nEsc: limpar seleção múltipla\n\nCom a ferramenta Gradiente, arraste pelo teclado para pintar da cor A à cor B nessa direção.",
 })
+
+# UNO 4.7 risk and sound labels.
+for _key, (_en, _pt) in {'Aviso de riesgo': ('Risk warning', 'Aviso de risco'), 'Este proyecto es EXPERIMENTAL y no oficial. No tiene relación con FuryCube.': ('This project is EXPERIMENTAL and unofficial. It is not affiliated with FuryCube.', 'Este projeto é EXPERIMENTAL e não oficial. Não tem vínculo com a FuryCube.'), 'No me hago responsable de ningún daño a tu teclado, incluido dejarlo inutilizable.': ('I am not responsible for damage to your keyboard, including rendering it unusable.', 'Não me responsabilizo por danos ao seu teclado, inclusive torná-lo inutilizável.'), 'No está garantizado que funcione en todos los FuryCube TS61. Compruébalo antes con lsusb | grep 0603:0061.': ('Compatibility with every FuryCube TS61 is not guaranteed. Check first with lsusb | grep 0603:0061.', 'Não há garantia de compatibilidade com todos os FuryCube TS61. Verifique antes com lsusb | grep 0603:0061.'), 'Úsalo bajo tu propio riesgo. Con el firmware original solo funcionan los efectos nativos; el RGB por tecla requiere modificar el firmware.': ('Use at your own risk. With the original firmware, only native RGB effects work; per-key RGB requires compatible modified firmware.', 'Use por sua conta e risco. Com o firmware original, apenas os efeitos RGB nativos funcionam; o RGB por tecla exige firmware modificado compatível.'), 'Haz un respaldo de tu firmware original antes de cualquier cambio y ten un teclado de repuesto a mano.': ('Back up your original firmware before any changes and keep a spare keyboard available.', 'Faça uma cópia do firmware original antes de qualquer alteração e tenha um teclado reserva à mão.'), 'La recuperación física no está verificada. Esta actualización no flashea el firmware. Windows es experimental y no se ha probado con hardware físico. Los sonidos no requieren modificar el firmware.': ('Hardware recovery is unverified. This update does not flash firmware. Windows is experimental and has not been tested with physical hardware. Sounds do not require modified firmware.', 'A recuperação física não foi verificada. Esta atualização não grava firmware. Windows é experimental e não foi testado com hardware físico. Os sons não exigem firmware modificado.'), 'Regla 3 (opcional): permite leer las pulsaciones del TS61 para Gamer y sonidos. No se almacenan. Desactivarla en UNO no revoca reglas ya instaladas.': ('Rule 3 (optional): allows TS61 key events for Gaming and sounds. They are not stored. Disabling it in UNO does not remove installed rules.', 'Regra 3 (opcional): permite eventos de teclas TS61 para Gamer e sons. Não são armazenados. Desativá-la no UNO não remove regras instaladas.'), 'Permitir entrada de teclas para Gamer y sonidos': ('Allow key input for Gaming and sounds', 'Permitir entrada de teclas para Gamer e sons'), 'Sonidos del teclado': ('Keyboard sounds', 'Sons do teclado'), 'Pedo caricaturesco': ('Cartoon fart', 'Pum de desenho'), 'Clic mecánico': ('Mechanical click', 'Clique mecânico'), 'Pop': ('Pop', 'Pop'), 'Campana': ('Bell', 'Sino'), 'Bip retro': ('Retro beep', 'Bipe retrô'), 'Burbuja': ('Bubble', 'Bolha'), 'Láser': ('Laser', 'Laser'), 'Tecla suave': ('Soft key', 'Tecla suave'), 'Sonido importado': ('Imported sound', 'Som importado'), 'Sonidos activados': ('Sounds enabled', 'Sons ativados'), 'Sonidos desactivados': ('Sounds disabled', 'Sons desativados'), 'Una pulsación, un sonido. No se guardan teclas ni archivos.': ('One press, one sound. No keystrokes or files are saved.', 'Um toque, um som. Teclas e arquivos não são gravados.'), 'Importar audio…': ('Import audio…', 'Importar áudio…'), 'Probar sonido': ('Preview sound', 'Testar som'), 'Detener sonidos': ('Stop sounds', 'Parar sons'), 'Activar sonidos': ('Enable sounds', 'Ativar sons'), 'Máximo 3 segundos por sonido. Algunos formatos requieren FFmpeg.': ('Maximum 3 seconds per sound. Some formats require FFmpeg.', 'Máximo de 3 segundos por som. Alguns formatos exigem FFmpeg.'), 'Solo durante esta sesión de UNO. No requiere firmware personalizado.': ('Only during this UNO session. No custom firmware required.', 'Apenas nesta sessão UNO. Não exige firmware personalizado.'), 'Permitir leer exclusivamente las pulsaciones del TS61 mientras los sonidos estén activados. No se registra texto. ¿Continuar?': ('Allow reading only TS61 key presses while sounds are enabled. No text is logged. Continue?', 'Permitir apenas as teclas do TS61 enquanto os sons estiverem ativados. Nenhum texto será registrado. Continuar?'), 'Archivo de audio': ('Audio file', 'Arquivo de áudio'), 'Archivos de audio': ('Audio files', 'Arquivos de áudio'), 'Decodificando audio…': ('Decoding audio…', 'Decodificando áudio…'), 'Audio importado en memoria.': ('Audio loaded into memory.', 'Áudio carregado na memória.'), 'Audio vacío o demasiado largo.': ('Empty or excessively long audio.', 'Áudio vazio ou longo demais.'), 'Sonido no disponible.': ('Sound unavailable.', 'Som indisponível.'), 'Formato de audio no compatible.': ('Unsupported audio format.', 'Formato de áudio incompatível.'), 'No se pudo decodificar el audio.': ('Could not decode audio.', 'Não foi possível decodificar o áudio.'), 'Instala python-soundfile o FFmpeg para importar audio.': ('Install python-soundfile or FFmpeg to import audio.', 'Instale python-soundfile ou FFmpeg para importar áudio.'), 'Selecciona un audio local de hasta 24 MiB.': ('Choose a local audio file up to 24 MiB.', 'Escolha um áudio local de até 24 MiB.'), 'Este formato requiere FFmpeg.': ('This format requires FFmpeg.', 'Este formato exige FFmpeg.'), 'Instala pygame para reproducir sonidos.': ('Install pygame to play sounds.', 'Instale pygame para reproduzir sons.'), 'Salida de audio no disponible.': ('Audio output unavailable.', 'Saída de áudio indisponível.'), 'Teclado desconectado. Sonidos detenidos.': ('Keyboard disconnected. Sounds stopped.', 'Teclado desconectado. Sons interrompidos.'), 'Entrada del TS61 o audio no disponible.': ('TS61 input or audio unavailable.', 'Entrada TS61 ou áudio indisponível.'), 'Volumen': ('Volume', 'Volume')}.items():
+    TRANSLATIONS["en"][_key]=_en
+    TRANSLATIONS["pt_BR"][_key]=_pt
 
 def set_language(code):
     global LANG

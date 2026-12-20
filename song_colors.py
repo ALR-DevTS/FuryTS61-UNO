@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import diagnostics as diag
 import sys
 import threading
 import urllib.parse
@@ -94,9 +95,9 @@ def extract_palette(data):
         for count,index in counts:
             rgb=tuple(pal[3*index:3*index+3])
             h,s,v=colorsys.rgb_to_hsv(*(x/255 for x in rgb))
-            if v<.055:continue
+            if v<.18 or s<.25:continue
             candidates.append((count*(.4+.6*s)*(.5+.5*v),rgb,h,s,v))
-        if not candidates:return ("#454545",)*4
+        if not candidates:return None
         candidates.sort(reverse=True)
         selected=[]
         for item in candidates:
@@ -105,16 +106,17 @@ def extract_palette(data):
             if len(selected)==4:break
         out=[]
         for _,_,h,s,v in selected:
-            out.append(_hsv(h,s,max(.4,min(1,v*1.25))))
+            out.append(_hsv(h,s,max(.45,min(1,v*1.25))))
         if not out:return None
         # When the cover is monochrome use shades of the same color rather
         # than inventing unrelated colors.
         while len(out)<4:
             src=_rgb(out[len(out)%len(selected)])
-            out.append(_hex(tuple(x*(.85 if len(out)%2 else .65) for x in src)))
+            out.append(_hex(tuple(x*(.92 if len(out)%2 else .84) for x in src)))
         return tuple(out)
 
 def _command(args):
+    diag.record("RUN playerctl (contents excluded)")
     try:
         r=subprocess.run(args,capture_output=True,text=True,timeout=2,check=False)
         return r.stdout.strip() if r.returncode==0 else ""
@@ -213,19 +215,22 @@ def rhythmic_cover(cover,levels):
 
 class SongPalette:
     """One slow artwork thread, plus inexpensive audio palette blending."""
-    def __init__(self, provider_factory=None):
+    def __init__(self, provider_factory=None, artwork_enabled=True):
+        self.artwork_enabled=artwork_enabled;self.last_frame=None;self.float_palette=None
         self.factory=provider_factory or (WindowsArtwork if sys.platform=="win32" else LinuxArtwork)
         self.cover=None;self.thread=None;self.halt=threading.Event()
         self.source="Manual";self.current=None;self.origin="Manual";self.lock=threading.Lock()
     def configure(self,source):
         if source==self.source:return
-        self.source=source;self.current=None;self.origin="Manual"
-        if source in COVER_SOURCES:
+        self.source=source;self.current=None;self.float_palette=None;self.last_frame=None;self.origin="Manual"
+        if source in COVER_SOURCES and self.artwork_enabled:
             self.stop()
             self.halt=threading.Event()
             self.thread=threading.Thread(target=self._poll,args=(self.halt,),daemon=True,name="FuryRGB artwork")
             self.thread.start()
         else:self.stop()
+    def set_artwork(self,enabled):
+        source=self.source;self.stop();self.artwork_enabled=bool(enabled);self.source="Manual";self.configure(source)
     def _poll(self,halt):
         provider=None
         try:
@@ -253,13 +258,18 @@ class SongPalette:
         if cover:
             self.origin=self.source
             target=rhythmic_cover(cover,levels) if self.source=="Portada + ritmo" else cover
+        elif self.source in COVER_SOURCES:
+            self.origin="Manual";target=tuple(manual)
         elif levels is not None and max(levels)>.01:
             self.origin="Espectro automático";target=spectrum_colors(levels)
         else:
             # No detected sound/cover: keep the last derived palette or manual colors.
             if self.current is not None:return self.current
             self.origin="Manual";target=tuple(manual)
-        if self.current is None:self.current=target
-        else:
-            self.current=tuple(_hex(tuple(a+(b-a)*.24 for a,b in zip(_rgb(x),_rgb(y)))) for x,y in zip(self.current,target))
+        now=time.monotonic()
+        alpha=1-math.exp(-max(0,now-(self.last_frame or now))/.5)
+        self.last_frame=now
+        if self.float_palette is None:self.float_palette=tuple(tuple(map(float,_rgb(c))) for c in target)
+        else:self.float_palette=tuple(tuple(a+(b-a)*alpha for a,b in zip(x,_rgb(y))) for x,y in zip(self.float_palette,target))
+        self.current=tuple(_hex(c) for c in self.float_palette)
         return self.current

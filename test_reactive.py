@@ -123,9 +123,9 @@ def test_palette():
     song.stop()
     song=sc.SongPalette(lambda: (_ for _ in ()).throw(ImportError()))
     song.configure("Portada del álbum")
-    assert song.colors((1,.1,.1),f.AUDIO_DEFAULTS)==a
-    assert song.origin=="Espectro automático"
-    assert song.colors((0,0,0),f.AUDIO_DEFAULTS)==a
+    assert song.colors((1,.1,.1),f.AUDIO_DEFAULTS)==tuple(f.AUDIO_DEFAULTS)
+    assert song.origin=="Manual"
+    assert song.colors((0,0,0),f.AUDIO_DEFAULTS)==tuple(f.AUDIO_DEFAULTS)
     song.stop()
     for name in f.STYLES:
         frame=f.audio_palette((.7,.8,1),name,("#ff0000",)*4,now=1.1,use_palette=True)

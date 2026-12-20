@@ -8,3 +8,7 @@ winrt-Windows.Media==4!10.0.28000.3231; sys_platform == "win32"
 winrt-Windows.Foundation==4!10.0.28000.3231; sys_platform == "win32"
 winrt-Windows.Foundation.Collections==4!10.0.28000.3231; sys_platform == "win32"
 winrt-Windows.Storage.Streams==4!10.0.28000.3231; sys_platform == "win32"
+
+# Optional key sounds, included in the portable build.
+pygame==2.6.1; sys_platform == "win32"
+soundfile==0.13.1; sys_platform == "win32"

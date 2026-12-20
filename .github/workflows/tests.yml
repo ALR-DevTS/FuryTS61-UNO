@@ -14,8 +14,8 @@ jobs:
         with:
           python-version: '3.12'
           architecture: 'x64'
-      - run: python -m pip install Pillow==13.0.0
-      - run: python -m py_compile furyrgb.py i18n.py windows_backend.py test_background.py test_windows_backend.py reactive.py windows_reactive.py song_colors.py test_reactive.py now_playing.py test_now_playing.py color_wheel.py test_color_wheel.py ui_assets.py test_dashboard.py test_gui.py
+      - run: python -m pip install Pillow==13.0.0 pygame==2.6.1 soundfile==0.13.1
+      - run: python -m py_compile startup_setup.py test_startup_setup.py macro_studio.py test_macros.py smoothing.py test_smoothing.py furyrgb.py i18n.py windows_backend.py test_background.py test_windows_backend.py reactive.py windows_reactive.py song_colors.py test_reactive.py now_playing.py test_now_playing.py color_wheel.py test_color_wheel.py ui_assets.py test_dashboard.py test_gui.py
       - run: python test_studio.py
       - run: python test_themes.py
       - run: python test_i18n.py
@@ -25,6 +25,13 @@ jobs:
       - run: python test_now_playing.py
       - run: python test_color_wheel.py
       - run: python test_dashboard.py
+      - run: python test_smoothing.py
+      - run: python test_macros.py
+      - run: python test_startup_setup.py
+      - run: python test_hardware_setup.py
+      - run: python test_safety45.py
+      - run: python test_review46.py
+      - run: python test_key_sounds.py
       - name: Test GUI under Xvfb (Linux)
         if: runner.os == 'Linux'
         run: |
