@@ -196,10 +196,10 @@ After the package has actually been published in the AUR, installation will also
 
 ### 1. Download
 
-Download the ZIP from [Releases](https://github.com/amirlopezrodriguezchristian-commits/FuryRGB-TS61/releases), extract it, or clone the repository:
+Download the ZIP from [Releases](https://github.com/amirlopezrodriguezchristian-commits/FuryTS61-UNO/releases), extract it, or clone the repository:
 
 ```bash
-git clone https://github.com/amirlopezrodriguezchristian-commits/FuryRGB-TS61.git
+git clone https://github.com/amirlopezrodriguezchristian-commits/FuryTS61-UNO.git FuryRGB-TS61
 cd FuryRGB-TS61
 ```
 
