@@ -14,7 +14,7 @@ from test_background import profile
 from test_studio import Fake
 
 def main():
-    src=Path(f.__file__).read_text()
+    src=Path(f.__file__).read_text(encoding="utf-8")
     tree=ast.parse(src)
     studio=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="Studio")
     for method in ("run","hardware_permissions"):
