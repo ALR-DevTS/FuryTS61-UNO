@@ -8,6 +8,122 @@ LANG = "en"
 # Canonical Spanish string | English | Brazilian Portuguese.
 # Keep the source keys stable, including when adding new translations.
 _ROWS = """
+Fury Command|Fury Command|Fury Command
+Inicio|Home|Início
+Centro de control|Control center|Central de controle
+CONTROL CENTER|CONTROL CENTER|CENTRAL DE CONTROLE
+Editar iluminación|Edit lighting|Editar iluminação
+Calibrar teclado|Calibrate keyboard|Calibrar teclado
+Estado del teclado|Keyboard status|Status do teclado
+Modo de la app|App mode|Modo do aplicativo
+Paleta activa|Active palette|Paleta ativa
+61 teclas · RGB individual|61 keys · Per-key RGB|61 teclas · RGB individual
+{n} visualizadores|{n} visualizers|{n} visualizadores
+{n} efectos reactivos|{n} reactive effects|{n} efeitos reativos
+Abrir editor|Open editor|Abrir editor
+Abrir visualizador|Open visualizer|Abrir visualizador
+Abrir Gamer|Open Gaming|Abrir Gamer
+Efecto: {name}|Effect: {name}|Efeito: {name}
+Perfil del editor|Editor profile|Perfil do editor
+Enviados: {n:.0f} FPS|Sent: {n:.0f} FPS|Enviados: {n:.0f} FPS
+Sin animación en curso|No animation running|Sem animação ativa
+Midiendo FPS…|Measuring FPS…|Medindo FPS…
+Espectro vertical suave|Soft vertical spectrum|Espectro vertical suave
+Estallido central rock|Rock center burst|Explosão central rock
+Nubes y copos|Clouds and flakes|Nuvens e flocos
+Campo de voz|Voice field|Campo vocal
+Corriente líquida|Liquid stream|Corrente líquida
+Floración radial|Radial bloom|Floração radial
+Pétalos en cascada|Cascading petals|Pétalas em cascata
+Luna entre nubes|Moonlit clouds|Lua entre nuvens
+Montañas sonoras|Sound mountains|Montanhas sonoras
+Lluvia de seda|Silk rain|Chuva de seda
+Rueda de color|Color wheel|Roda de cores
+Anterior|Previous|Anterior
+Nuevo|New|Novo
+Código HEX|HEX code|Código HEX
+Más herramientas|More tools|Mais ferramentas
+Pintar en grande|Expand editor|Expandir editor
+Fury Strike|Fury Strike|Fury Strike
+Sin reproducción detectada|No media detected|Nenhuma reprodução detectada
+Metadatos del reproductor|Player metadata|Metadados do reprodutor
+Reproduciendo|Playing|Reproduzindo
+En pausa|Paused|Em pausa
+Seguir Gamer al cerrar|Keep Gaming on window close|Continuar Gamer ao fechar
+Detén Gamer para dejar de escuchar el TS61.|Stop Gaming to release TS61 input.|Pare Gamer para liberar a entrada do TS61.
+Gamer en segundo plano: {effect} · {fps} FPS|Background Gaming: {effect} · {fps} FPS|Gamer em segundo plano: {effect} · {fps} FPS
+Explosión de tecla|Key burst|Explosão da tecla
+Ondas cuadradas|Square ripples|Ondas quadradas
+Lluvia de tecla|Key rain|Chuva da tecla
+Rayos diagonales|Diagonal rays|Raios diagonais
+Barrido vertical|Vertical sweep|Varredura vertical
+Pulso global|Global pulse|Pulso global
+Vecinos|Neighbors|Vizinhos
+Eco doble|Double echo|Eco duplo
+Estela cromática|Chromatic trail|Rastro cromático
+Cometa horizontal|Horizontal comet|Cometa horizontal
+Anillos dobles|Twin rings|Anéis duplos
+Constelación|Constellation|Constelação
+FNF ondas|FNF ripples|Ondas FNF
+FNF columnas|FNF columns|Colunas FNF
+FNF combo|FNF chord glow|Brilho de acordes FNF
+FNF musical|FNF music pulse|Pulso musical FNF
+Torres de frecuencia|Frequency towers|Torres de frequência
+Horizonte sonoro|Sound horizon|Horizonte sonoro
+Tricolor dinámico|Dynamic tricolor|Tricolor dinâmico
+Marea cruzada|Cross tide|Maré cruzada
+Surco musical|Music groove|Sulco musical
+Cometas gemelos|Twin comets|Cometas gêmeos
+Halo grave|Bass halo|Halo grave
+Constelación orbital|Orbital constellation|Constelação orbital
+Polvo cósmico|Cosmic dust|Poeira cósmica
+Lluvia de colores|Color rain|Chuva de cores
+Cristal sonoro|Sound crystal|Cristal sonoro
+Portada viva|Living artwork|Capa viva
+Portada + ritmo|Artwork + rhythm|Capa + ritmo
+Personalizar FNF|Customize FNF|Personalizar FNF
+Cuatro carriles FNF|Four FNF lanes|Quatro pistas FNF
+Elige las teclas físicas que usas en el juego. No cambia tus controles del juego.|Choose the physical keys you play with. This does not change your in-game controls.|Escolha as teclas físicas que usa no jogo. Isso não altera seus controles no jogo.
+Color del carril|Lane color|Cor da pista
+Brillo en reposo FNF|FNF idle brightness|Brilho FNF em repouso
+En color automático se usa la paleta musical; los colores manuales se conservan.|Automatic color modes use the song palette; manual colors are preserved.|Os modos automáticos usam a paleta musical; as cores manuais são preservadas.
+Elige cuatro teclas FNF distintas.|Choose four different FNF keys.|Escolha quatro teclas FNF diferentes.
+Audio no disponible; reacción a teclas activa.|Audio unavailable; key reactions still active.|Áudio indisponível; reação às teclas ativa.
+Restablecer|Reset|Redefinir
+Guardar|Save|Salvar
+Gamer|Gaming|Gamer
+Destello|Key flash|Flash da tecla
+Onda expansiva|Ripple|Onda expansiva
+Onda lateral|Side wave|Onda lateral
+Fila reactiva|Reactive row|Linha reativa
+Columna reactiva|Reactive column|Coluna reativa
+Cruz reactiva|Reactive cross|Cruz reativa
+Estela|Trail|Rastro
+Doble pulso|Double pulse|Pulso duplo
+Arcoíris reactivo|Reactive rainbow|Arco-íris reativo
+WASD gamer|Gaming WASD|WASD gamer
+FNF gamer|FNF lanes|Pistas FNF
+Rebote|Bounce|Rebote
+Manual|Manual|Manual
+Espectro automático|Audio-driven colors|Cores pelo áudio
+Portada del álbum|Album artwork|Capa do álbum
+Origen de los colores|Color source|Fonte das cores
+Paleta activa: |Active palette: |Paleta ativa: 
+Efectos reactivos|Reactive effects|Efeitos reativos
+Duración del efecto|Effect duration|Duração do efeito
+Fondo del editor|Editor background|Fundo do editor
+Colores reactivos|Reactive colors|Cores reativas
+Color A|Color A|Cor A
+Gamer activo|Gaming mode active|Modo gamer ativo
+Gamer activo · {real:.0f}/{target} FPS enviados|Gaming active · {real:.0f}/{target} FPS sent|Gamer ativo · {real:.0f}/{target} FPS enviados
+Minimiza la ventana para jugar. Detén Gamer para dejar de escuchar el TS61.|Minimize the window to play. Stop Gaming to stop receiving TS61 key events.|Minimize a janela para jogar. Pare o modo Gamer para parar de receber eventos do TS61.
+Solo se usan pulsaciones del TS61 para iluminar. No se guardan ni se transmiten.|Only TS61 key events are used for lighting. Nothing is saved or transmitted.|Apenas eventos de teclas do TS61 são usados para iluminação. Nada é salvo ou transmitido.
+Demo: haz clic en las teclas de la vista previa.|Demo: click keys on the preview.|Demo: clique nas teclas na prévia.
+No se encontró la entrada del TS61.|TS61 keyboard input not found.|Entrada do TS61 não encontrada.
+Permiso de entrada TS61: actualiza la regla udev y reconecta.|TS61 input permission: update the udev rule and reconnect.|Permissão de entrada TS61: atualize a regra udev e reconecte.
+Se desconectó la entrada del TS61.|TS61 keyboard input disconnected.|Entrada do TS61 desconectada.
+No se pudo iniciar la entrada del TS61.|Could not start TS61 keyboard input.|Não foi possível iniciar a entrada do TS61.
+Ajustes de iluminación inválidos|Invalid lighting settings|Configurações de iluminação inválidas
 Falta hidapi. Instala requirements-windows.txt.|hidapi is missing. Install requirements-windows.txt.|hidapi ausente. Instale requirements-windows.txt.
 Falta PyAudioWPatch. Instala requirements-windows.txt.|PyAudioWPatch is missing. Install requirements-windows.txt.|PyAudioWPatch ausente. Instale requirements-windows.txt.
 No se pudo configurar HID.|Could not configure HID.|Não foi possível configurar HID.

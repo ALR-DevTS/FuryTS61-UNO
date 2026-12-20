@@ -1,12 +1,13 @@
 """Collect installed dependency license notices for the portable Windows bundle."""
-from importlib.metadata import distribution
+from importlib.metadata import distribution, distributions
 from pathlib import Path
 import shutil
 import sys
 
 dest = Path(sys.argv[1])
 dest.mkdir(parents=True, exist_ok=True)
-for name in ("hidapi", "PyAudioWPatch", "pyinstaller"):
+winrt_names=sorted({d.metadata["Name"] for d in distributions() if d.metadata.get("Name","").lower().startswith("winrt")})
+for name in ("hidapi", "PyAudioWPatch", "pyinstaller", "Pillow", *winrt_names):
     dist = distribution(name)
     folder = dest / name
     folder.mkdir(exist_ok=True)

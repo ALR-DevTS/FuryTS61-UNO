@@ -5,8 +5,8 @@ from tempfile import TemporaryDirectory
 import furyrgb as f
 
 def main():
-    assert f.DEFAULT_THEME == "Violeta"
-    assert len(f.THEMES) == 9
+    assert f.DEFAULT_THEME == "Fury Command"
+    assert len(f.THEMES) == 11
     for name, (palette, accent, accent2, is_light, is_retro) in f.THEMES.items():
         f.apply_theme(name)
         assert (f.BG, f.PANEL, f.CARD, f.CARD2, f.LINE, f.FG, f.MUTED, f.HOVER, f.CANVAS_BG, f.BOARD_BG) == palette
@@ -30,9 +30,9 @@ def main():
             assert f.saved_theme() == f.DEFAULT_THEME
     finally:
         f.CONFIG = old_config
-    assert len(f.STYLES) == 64
+    assert len(f.STYLES) == 86
     assert (Path(__file__).parent / "assets" / "logo.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
-    print("PASS: 9 themes, selection persistence, migration, logo PNG and 64 effects.")
+    print("PASS: 11 themes, selection persistence, migration, logo PNG and 86 effects.")
 
 if __name__ == "__main__":
     main()

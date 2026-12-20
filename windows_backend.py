@@ -77,6 +77,8 @@ class WindowsHIDTransport:
         return data
 
 
+from song_colors import energy_palette_levels
+
 class WindowsLevels:
     """Analyze transient PCM in memory using the same approximate three bands."""
     def __init__(self, rate, channels):
@@ -86,6 +88,7 @@ class WindowsLevels:
         self.bass = self.mid = 0.0
         self.peak = [.025] * 3
         self.prev = [0.0] * 3
+        self.color_levels = (0.0,0.0,0.0)
         # Match the original low-pass coefficients at different sample rates.
         self.a = 1 - (1 - .065) ** (16000 / rate)
         self.b = 1 - (1 - .43) ** (16000 / rate)
@@ -113,12 +116,13 @@ class WindowsLevels:
             sums[1] += (mid - bass) ** 2
             sums[2] += (x - mid) ** 2
         self.bass, self.mid = bass, mid
-        for i in range(3):
-            v = math.sqrt(sums[i] / n)
+        raw = tuple(math.sqrt(v/n) for v in sums)
+        for i,v in enumerate(raw):
             self.peak[i] = max(v, self.peak[i] * .997, .025)
             level = min(1.0, v / self.peak[i]) if v >= .002 else 0.0
             self.prev[i] = (.85 * level + .15 * self.prev[i] if level > self.prev[i]
                             else .65 * level + .35 * self.prev[i])
+        self.color_levels=energy_palette_levels(raw,self.prev)
         return tuple(self.prev)
 
 
@@ -130,6 +134,7 @@ class WindowsAudioMonitor:
         self.stop_event = threading.Event()
         self.ready = threading.Event()
         self._levels = (0.0, 0.0, 0.0)
+        self._color_levels = (0.0, 0.0, 0.0)
         self._error = None
         self.last_sample = 0.0
 
@@ -138,6 +143,10 @@ class WindowsAudioMonitor:
         # Silent/suspended output devices may not generate callbacks. Do not
         # display stale sound levels while waiting for the next audio buffer.
         return self._levels if time.monotonic()-self.last_sample<.35 else (0.0,0.0,0.0)
+
+    @property
+    def color_levels(self):
+        return self._color_levels if time.monotonic()-self.last_sample<.35 else (0.0,0.0,0.0)
 
     @property
     def error(self):
@@ -173,8 +182,10 @@ class WindowsAudioMonitor:
                 try:
                     if data:
                         self._levels = analyzer.update(data)
+                        self._color_levels = analyzer.color_levels
                     else:
                         self._levels = (0.0, 0.0, 0.0)
+                        self._color_levels = (0.0, 0.0, 0.0)
                     self.last_sample = time.monotonic()
                     self.ready.set()
                     return (None, pa.paContinue)

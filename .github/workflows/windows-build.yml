@@ -2,7 +2,7 @@ name: Build Windows x64
 on:
   workflow_dispatch:
   push:
-    tags: ['v3.5*']
+    tags: ['v3.*', 'v4.*']
 permissions:
   contents: read
 jobs:
@@ -22,7 +22,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run offline tests on Windows
         run: |
-          python -m py_compile furyrgb.py i18n.py windows_backend.py
+          python -m py_compile furyrgb.py i18n.py windows_backend.py reactive.py windows_reactive.py song_colors.py now_playing.py color_wheel.py test_color_wheel.py ui_assets.py test_dashboard.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python test_studio.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -34,12 +34,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python test_windows_backend.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -c "import hid, pyaudiowpatch, tkinter"
+          python test_reactive.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test_now_playing.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test_color_wheel.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test_dashboard.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import hid, pyaudiowpatch, tkinter, PIL.Image, winrt.runtime, winrt.windows.media.control, winrt.windows.storage.streams"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build portable application
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onedir --console --name FuryRGB --add-data "assets:assets" --hidden-import hid --collect-all pyaudiowpatch --copy-metadata hidapi --copy-metadata PyAudioWPatch furyrgb.py
+          python -m PyInstaller --noconfirm --clean --onedir --console --name FuryRGB --add-data "assets:assets" --hidden-import hid --collect-all pyaudiowpatch --collect-all winrt --hidden-import PIL.Image --copy-metadata Pillow --copy-metadata hidapi --copy-metadata PyAudioWPatch furyrgb.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item LICENSE dist/FuryRGB/
           Copy-Item README.md dist/FuryRGB/README.md
@@ -50,6 +58,8 @@ jobs:
           & dist/FuryRGB/FuryRGB.exe --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & dist/FuryRGB/FuryRGB.exe device-info
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & dist/FuryRGB/FuryRGB.exe self-test-media
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & dist/FuryRGB/FuryRGB.exe music-status
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

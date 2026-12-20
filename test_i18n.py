@@ -14,15 +14,15 @@ def formats(text):
 def main():
     keys = set(i18n.TRANSLATIONS["en"])
     assert keys == set(i18n.TRANSLATIONS["pt_BR"])
-    for name in list(f.STYLES) + list(f.THEMES) + list(f.CATEGORIES) + list(f.AUDIO_PALETTES) + list(f.GRADIENTS):
+    for name in list(f.STYLES) + list(f.THEMES) + list(f.Studio.PAGES) + list(f.CATEGORIES) + list(f.AUDIO_PALETTES) + list(f.GRADIENTS) + list(f.GAME_STYLES) + list(f.SOURCES):
         assert name in keys, name
     for lang, entries in i18n.TRANSLATIONS.items():
         for source, dest in entries.items():
             assert formats(source) == formats(dest), (lang, source)
     for lang in i18n.LANGUAGES:
         i18n.set_language(lang)
-        assert len(set(i18n.tr(s) for s in f.STYLES)) == 64
-        assert len(set(i18n.tr(s) for s in f.THEMES)) == 9
+        assert len(set(i18n.tr(s) for s in f.STYLES)) == 86
+        assert len(set(i18n.tr(s) for s in f.THEMES)) == 11
         assert "12" in i18n.tr("Probando índice {n}…", n=12)
         assert i18n.tr_error("Modo personalizado rechazado: ff ff").endswith("ff ff")
         sample = f.audio_palette((.2,.3,.6),"Espectro",f.AUDIO_DEFAULTS,now=.5)

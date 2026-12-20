@@ -41,6 +41,17 @@ class FakeLink:
         self.previous=frame
     def close(self):(self.directory/"hid-closed").touch()
 
+class FakeKeys:
+    def __init__(self,directory,fail=False):
+        self.directory=directory;self.fail=fail;self.error=None;self.n=0
+    def start(self):
+        if self.fail:raise RuntimeError("simulated input failure")
+        (self.directory/"keys-started").touch()
+    def drain(self):
+        self.n+=1
+        return [(31+int(self.n%2),time.monotonic())] if self.n%5==0 else []
+    def stop(self):(self.directory/"keys-stopped").touch()
+
 def child(fd,token,fail=False):
     lease=f.PlaybackLease()
     if f.WINDOWS:
@@ -48,11 +59,13 @@ def child(fd,token,fail=False):
     else:lease.adopt(fd)
     try:
         state=lease.read()
+        mode=state.get("mode","music")
         return f.background_loop(lease,token,state["profile"],FakeMonitor(lease.directory,fail),
-                                 FakeLink(lease.directory),threading.Event())
+                                 FakeLink(lease.directory),threading.Event(),mode=mode,
+                                 key_input=FakeKeys(lease.directory,fail) if mode=="gamer" else None)
     finally:lease.close()
 
-def launch_fake(lease,settings,fail=False):
+def launch_fake(lease,settings,fail=False,mode="music"):
     original=subprocess.Popen
     children=[]
     def spawn(args,**kwargs):
@@ -61,7 +74,7 @@ def launch_fake(lease,settings,fail=False):
         return proc
     try:
         with patch.object(f.subprocess,"Popen",side_effect=spawn),patch.object(f.os,"geteuid",return_value=1000,create=True):
-            f.launch_background(lease,settings)
+            f.launch_background(lease,settings,mode=mode)
         return children[0]
     except BaseException:
         for proc in children:
@@ -100,7 +113,7 @@ def test_handoff(root):
             assert f.background_command("music-status")==0
             # Test that reopening the GUI requests handback instead of racing USB writes.
             resumed=f.enter_gui(contender)
-            assert resumed==cfg
+            assert resumed==f.validate_music_profile(cfg)
             assert proc.wait(timeout=5)==0
             assert (lease.directory/"audio-stopped").exists()
             assert (lease.directory/"hid-closed").exists()
@@ -143,13 +156,51 @@ def test_failure(root):
         finally:lease.close()
         assert other.acquire();other.close()
 
+def test_gamer(root):
+    with isolated_runtime(root):
+        lease=f.PlaybackLease();assert f.enter_gui(lease) is None
+        cfg=profile();cfg.update(game_style="FNF gamer",fnf_idle=0,game_source="Manual",background_game=True)
+        proc=launch_fake(lease,cfg,mode="gamer")
+        try:
+            lease.close()
+            frames=wait_for_frames(lease.directory)
+            time.sleep(.15)
+            assert len(wait_for_frames(lease.directory))>len(frames)
+            assert (lease.directory/"keys-started").exists() and not (lease.directory/"audio-started").exists()
+            assert lease.read()["mode"]=="gamer"
+            assert f.background_command("playback-status")==0
+            contender=f.PlaybackLease();assert not contender.acquire()
+            resumed=f.enter_gui(contender)
+            assert resumed["resume_mode"]=="gamer" and resumed["game_style"]=="FNF gamer" and resumed["fnf_idle"]==0
+            assert proc.wait(timeout=5)==0 and (lease.directory/"keys-stopped").exists()
+            contender.close()
+            assert lease.acquire()
+            proc=launch_fake(lease,cfg,mode="gamer")
+            lease.close()
+            assert f.background_command("playback-stop")==0 and proc.wait(timeout=5)==0
+            assert (lease.directory/"frames.log").read_text().splitlines()[-1]==f.frame_for(cfg["map"],cfg["colors"],cfg["brightness"]).hex()
+        finally:
+            if proc.poll() is None:proc.terminate();proc.wait(timeout=5)
+            lease.close()
+
+def test_gamer_failure(root):
+    with isolated_runtime(root):
+        lease=f.PlaybackLease();assert f.enter_gui(lease) is None
+        try:
+            try:launch_fake(lease,profile(),fail=True,mode="gamer")
+            except RuntimeError as exc:assert "simulated input failure" in str(exc)
+            else:raise AssertionError("input startup failure ignored")
+            assert lease.read()["role"]=="gui" and lease.fd is not None
+        finally:lease.close()
+
 def test_validation():
     cfg=profile();del cfg["background_audio"]
     assert f.validate_music_profile(cfg)["background_audio"] is True
+    assert f.validate_music_profile(cfg)["background_game"] is True
     cfg["background_audio"]=False
     assert f.validate_music_profile(cfg)["background_audio"] is False
     for key,value in [("audio_fps",999),("audio_style","unknown"),("brightness",-1),
-                      ("background_audio","yes"),("map",[0]*61)]:
+                      ("background_audio","yes"),("background_game","yes"),("map",[0]*61)]:
         invalid=profile();invalid[key]=value
         try:f.validate_music_profile(invalid)
         except (ValueError,TypeError):pass
@@ -159,6 +210,6 @@ if __name__=="__main__":
     if len(sys.argv)>1 and sys.argv[1]=="child":
         sys.exit(child(int(sys.argv[2]),sys.argv[3],bool(int(sys.argv[4]))))
     test_validation()
-    for test in (test_handoff,test_stop,test_failure):
+    for test in (test_handoff,test_stop,test_failure,test_gamer,test_gamer_failure):
         with tempfile.TemporaryDirectory() as root:test(Path(root))
-    print("PASS: detached playback frames, exclusive HID lease, GUI handback, stop/restore, startup failure and profile migration.")
+    print("PASS: detached Music/Gaming frames, exclusive HID lease, GUI handback, stop/restore, startup failure and profile migration.")

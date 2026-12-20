@@ -14,9 +14,19 @@ jobs:
         with:
           python-version: '3.12'
           architecture: 'x64'
-      - run: python -m py_compile furyrgb.py i18n.py windows_backend.py test_background.py test_windows_backend.py
+      - run: python -m pip install Pillow==13.0.0
+      - run: python -m py_compile furyrgb.py i18n.py windows_backend.py test_background.py test_windows_backend.py reactive.py windows_reactive.py song_colors.py test_reactive.py now_playing.py test_now_playing.py color_wheel.py test_color_wheel.py ui_assets.py test_dashboard.py test_gui.py
       - run: python test_studio.py
       - run: python test_themes.py
       - run: python test_i18n.py
       - run: python test_background.py
       - run: python test_windows_backend.py
+      - run: python test_reactive.py
+      - run: python test_now_playing.py
+      - run: python test_color_wheel.py
+      - run: python test_dashboard.py
+      - name: Test GUI under Xvfb (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v xvfb-run >/dev/null; then sudo apt-get update && sudo apt-get install -y xvfb xauth; fi
+          xvfb-run -a python test_gui.py

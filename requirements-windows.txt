@@ -1,3 +1,10 @@
 # Python 3.12 x64 on Windows. Runtime only.
 hidapi==0.15.0; sys_platform == "win32"
 PyAudioWPatch==0.2.12.8; sys_platform == "win32"
+# Optional song artwork integration is bundled in the Windows build.
+Pillow==13.0.0; sys_platform == "win32"
+winrt-Windows.Media.Control==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Media==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Foundation==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Storage.Streams==4!10.0.28000.3231; sys_platform == "win32"
