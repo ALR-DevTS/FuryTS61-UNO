@@ -1,5 +1,8 @@
 # FuryRGB TS61
 
+![FuryRGB 4.0 - Fury Command](docs/screenshots/home.png)
+
+
 [English](README.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
 Per-key RGB lighting controller for the **FuryCube TS61 / RFG61** keyboard on Linux and experimental Windows 10/11 (x64) support.

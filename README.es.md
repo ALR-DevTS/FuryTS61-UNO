@@ -1,5 +1,8 @@
 # FuryRGB TS61 — Español
 
+![FuryRGB 4.0 - Fury Command](docs/screenshots/home.png)
+
+
 Controlador de iluminación RGB por tecla para FuryCube TS61/RFG61 en Linux. El proyecto fue desarrollado por su mantenedor con ayuda de ChatGPT y Claude; parte del código, investigación del firmware, documentación y pruebas fue generada o editada con IA. Es experimental y no oficial.
 
 ## Novedades de 4.0
