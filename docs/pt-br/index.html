@@ -29,6 +29,16 @@
 </div></header>
 <main class="container">
 <section class="notice" aria-label="Aviso de risco"><h2>⚠️ Aviso de risco</h2><p><strong>Este projeto é EXPERIMENTAL e não oficial. Não tem relação com a FuryCube.</strong></p><ul><li>Não me responsabilizo por danos ao teclado, inclusive se ele ficar inutilizável.</li><li>Não há garantia de funcionamento em todos os FuryCube TS61. Confira antes com <code>lsusb | grep 0603:0061</code>.</li><li>Use por sua conta e risco. Com o firmware original, somente os efeitos nativos funcionam; o RGB por tecla exige modificar o firmware.</li><li>Faça um backup do firmware original antes de qualquer alteração e tenha um teclado reserva à mão.</li></ul><p>Recuperação física independente NÃO VERIFICADA. Esta atualização não modifica o firmware. Windows é experimental, sem testes em hardware físico.</p></section>
+<section class="notice" id="antivirus" aria-labelledby="antivirus-title">
+<h2 id="antivirus-title">Segurança e antivírus — Windows v4.7</h2>
+<p>Em 21 de dezembro de 2026, o arquivo publicado <code>FuryTS61-UNO-Windows-x64.zip</code> foi analisado no VirusTotal.</p>
+<p><strong>Resultado: 1/65 detecções.</strong> O SentinelOne (Static ML) informou <code>Static AI - Suspicious Archive</code>; os outros 64 mecanismos não sinalizaram o arquivo.</p>
+<p><strong>Possível falso positivo, não confirmado.</strong> O aplicativo usa HIDAPI para se comunicar com o teclado e PyInstaller para empacotar a versão do Windows. Isso não comprova a causa da detecção. O alerta está sob investigação.</p>
+<p>Não desative o antivírus nem ignore os avisos de segurança. Esta análise não garante a ausência de malware ou vulnerabilidades nem verifica a segurança do firmware. O Windows continua experimental e a compatibilidade com hardware físico ainda não foi verificada.</p>
+<p><a href="https://www.virustotal.com/gui/file/50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f08d221f09056d">Relatório completo do VirusTotal</a></p>
+<p>SHA-256 do ZIP analisado: <code style="overflow-wrap:anywhere">50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f08d221f09056d</code></p>
+<p><img src="../screenshots/virustotal-v4.7.webp" alt="Captura do relatório do VirusTotal — 21 de dezembro de 2026" width="360" style="max-width:100%; height:auto" loading="lazy"></p>
+</section>
 <section class="hero" aria-labelledby="hero-title">
 <div>
 <p class="kicker">FuryTS61 UNO · Versão 4.7 Beta</p>
