@@ -17,6 +17,22 @@ Independent physical recovery is NOT VERIFIED. This application update does not 
 
 *Control center — screenshot from version 4.6*
 
+## Security and antivirus — Windows v4.7
+
+On December 21, 2026, the published `FuryTS61-UNO-Windows-x64.zip` was scanned in VirusTotal.
+
+**Result: 1/65 detections.** SentinelOne (Static ML) reported `Static AI - Suspicious Archive`; the other 64 engines did not flag the archive.
+
+**Potential false positive, not confirmed.** The application uses HIDAPI to communicate with the keyboard and PyInstaller to package the Windows build. These facts do not establish the cause of the detection. The alert is under investigation.
+
+Do not disable your antivirus or bypass security warnings. This scan does not guarantee the absence of malware or vulnerabilities and does not verify firmware safety. Windows remains experimental and physical hardware compatibility is not yet verified.
+
+[Full VirusTotal report](https://www.virustotal.com/gui/file/50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f08d221f09056d)
+
+SHA-256 of the scanned ZIP: `50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f08d221f09056d`
+
+<img src="docs/screenshots/virustotal-v4.7.webp" alt="VirusTotal report screenshot — December 21, 2026" width="360">
+
 ## What's new in 4.7 — Keyboard sounds
 
 - **Keyboard → Keyboard sounds**: eight original built-in sounds, including a cartoon fart, mechanical click, pop, bell, retro beep, bubble, laser and soft key.

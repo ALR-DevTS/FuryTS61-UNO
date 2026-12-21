@@ -17,6 +17,22 @@ Recuperación física independiente NO VERIFICADA. Esta actualización no modifi
 
 *Centro de control — captura de la versión 4.6*
 
+## Seguridad y antivirus — Windows v4.7
+
+El 21 de diciembre de 2026 se analizó en VirusTotal el archivo publicado `FuryTS61-UNO-Windows-x64.zip`.
+
+**Resultado: 1/65 detecciones.** SentinelOne (Static ML) informó `Static AI - Suspicious Archive`; los otros 64 motores no marcaron el archivo.
+
+**Posible falso positivo, no confirmado.** La aplicación usa HIDAPI para comunicarse con el teclado y PyInstaller para empaquetar la versión de Windows. Esto no demuestra que sean la causa de la detección. La alerta está bajo investigación.
+
+No desactives el antivirus ni ignores sus advertencias. Este análisis no garantiza la ausencia de malware o vulnerabilidades ni verifica la seguridad del firmware. Windows sigue siendo experimental y su compatibilidad con hardware físico aún no está verificada.
+
+[Informe completo de VirusTotal](https://www.virustotal.com/gui/file/50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f08d221f09056d)
+
+SHA-256 del ZIP analizado: `50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f08d221f09056d`
+
+<img src="docs/screenshots/virustotal-v4.7.webp" alt="Captura del informe de VirusTotal — 21 de diciembre de 2026" width="360">
+
 ## Novedades de 4.7 — Sonidos del teclado
 
 - **Teclado → Sonidos del teclado**: ocho sonidos originales, incluidos pedo caricaturesco, clic mecánico, pop, campana, bip retro, burbuja, láser y tecla suave.
