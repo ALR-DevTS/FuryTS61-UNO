@@ -9,7 +9,7 @@
 - Use at your own risk. With stock firmware, only native lighting effects work; per-key RGB requires firmware modification.
 - Back up your original firmware before making any changes and keep a spare keyboard available.
 
-Independent physical recovery is NOT VERIFIED. This application update does not modify firmware. Windows 11 x64 native support is now physically tested on one TS61/RFG61 by the maintainer; Windows 10 and other units remain unverified. Support remains experimental.
+Independent physical recovery is NOT VERIFIED. This application update does not modify firmware. Windows 11 x64 native support is now physically tested on one TS61/RFG61 by the maintainer; Windows 10 and other units remain unverified.
 
 [English](README.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -25,7 +25,7 @@ On December 21, 2026, the published `FuryTS61-UNO-Windows-x64.zip` was scanned i
 
 **Potential false positive, not confirmed.** The application uses HIDAPI to communicate with the keyboard and PyInstaller to package the Windows build. These facts do not establish the cause of the detection. The alert is under investigation.
 
-Do not disable your antivirus or bypass security warnings. This scan does not guarantee the absence of malware or vulnerabilities and does not verify firmware safety. Windows 11 x64 native support is now physically tested on one TS61/RFG61 by the maintainer; Windows 10 and other units remain unverified. Support remains experimental.
+Do not disable your antivirus or bypass security warnings. This scan does not guarantee the absence of malware or vulnerabilities and does not verify firmware safety. Windows 11 x64 native support is now physically tested on one TS61/RFG61 by the maintainer; Windows 10 and other units remain unverified.
 
 [Full VirusTotal report](https://www.virustotal.com/gui/file/50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f08d221f09056d)
 
@@ -33,7 +33,7 @@ SHA-256 of the scanned ZIP: `50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f
 
 <img src="docs/screenshots/virustotal-v4.7.webp" alt="VirusTotal report screenshot — December 21, 2026" width="360">
 
-Per-key RGB lighting controller for the **FuryCube TS61 / RFG61** keyboard on Linux and experimental Windows 10/11 (x64) support.
+Per-key RGB lighting controller for the **FuryCube TS61 / RFG61** keyboard on Linux and native Windows 11 x64 support (Windows 10 x64 not physically tested).
 
 **AI-assisted development:** this project was developed collaboratively by its human maintainer with assistance from ChatGPT and Claude (AI-generated and AI-edited code, firmware research, documentation and tests). The maintainer tested the custom firmware and lighting on one physical keyboard. The project is experimental, and AI assistance is not a guarantee of correctness, safety or compatibility.
 
@@ -77,7 +77,7 @@ December 21, 2026 — maintainer-reported tests on a Dell Inspiron 14-3467 with 
 
 | Requirement | Details |
 |---|---|
-| Operating system | Linux (developed for CachyOS/Arch Linux); Windows 11 x64 (native, tested on one unit; experimental); Windows 10 x64 (not physically tested) |
+| Operating system | Linux (developed for CachyOS/Arch Linux); Windows 11 x64 (native, tested on one unit); Windows 10 x64 (not physically tested) |
 | Device | FuryCube TS61/RFG61, USB ID `0603:0061` |
 | Firmware | Compatible Stage 2 Hotfix, custom HID protocol `86 54 53 02` |
 | UI | Python 3 with Tkinter |
@@ -170,33 +170,25 @@ Without compatible firmware or without a keyboard:
 python3 furyrgb.py --demo
 ```
 
-## Install on Windows (experimental)
+## Install on Windows
 
-**Windows 10/11 x64 with compatible custom firmware already installed.**
-Firmware flashing from Windows is not part of this port. Do not replace the
-keyboard driver with WinUSB or Zadig. No administrator privileges are needed for
-ordinary application operation.
+**Native Windows 11 x64 support, physically tested on one keyboard.** Windows 10 x64 is not physically verified. With stock firmware, only native RGB effects are available; compatible custom firmware enables per-key RGB. Firmware flashing is separate and is not supported on Windows. Do not replace the built-in HID driver.
 
 ### Portable Windows package
 
-A GitHub Actions workflow (`windows-build.yml`) builds a portable x64 ZIP on a
-Windows runner. Once a build has completed, download the artifact from the
-repository's Actions page or a verified release asset. Extract the complete ZIP
-and run `FuryTS61-UNO.exe` inside the extracted folder. Keep the companion
-`_internal` directory next to the executable. The console-enabled executable
-supports both the GUI and diagnostic commands.
+1. Download the Windows x64 ZIP from [Releases](https://github.com/amirlopezrodriguezchristian-commits/FuryTS61-UNO/releases).
+2. Extract the entire ZIP and keep the `_internal` folder next to the executable.
+3. Open `FuryTS61-UNO.exe`. No PowerShell commands or administrator permissions are needed for normal use.
 
-Use PowerShell in that folder:
+### Firmware — Fury Assistent (development version)
 
-```powershell
-.\FuryTS61-UNO.exe --demo
-.\FuryTS61-UNO.exe device-info
-.\FuryTS61-UNO.exe
+The three former PowerShell commands were launch and diagnostic commands, not firmware installers. The new source setup offers Fury Assistent when only native effects are confirmed. On Linux, the terminal assistant delegates to the existing staged installers and preserves all manual confirmations. Close UNO and its background effects first; launch from the full repository root:
+
+```bash
+python3 fury_assistent.py
 ```
 
-The device-info command lists matching vendor HID interfaces without opening or
-writing to the keyboard. A single interface is expected. If none or multiple are
-found, report the diagnostic result rather than experimenting with drivers.
+Read the [firmware guide and manual commands](firmware/README.md) first. The tool requires two exact stock backups, checks device identity, verifies every stage, and stops on errors. Physical recovery is not verified. Windows flashing is not implemented; the Windows assistant only displays guidance. The new assistant has not been tested against physical hardware and is not present in the previously published v4.7 ZIP.
 
 ### Run from source
 

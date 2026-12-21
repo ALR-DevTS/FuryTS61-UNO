@@ -1098,7 +1098,7 @@ class Studio:
             for font_name in ("TkDefaultFont","TkTextFont","TkMenuFont","TkHeadingFont","TkCaptionFont","TkSmallCaptionFont","TkIconFont","TkTooltipFont"):
                 try:tkfont.nametofont(font_name,root=root).configure(family=DISPLAY_FAMILY)
                 except tk.TclError:pass
-        root.title(f"FuryTS61 UNO {VERSION}"+(" · "+tr("Windows experimental, sin probar en hardware") if WINDOWS else ""));root.geometry("1280x740");root.minsize(1120,660);root.configure(bg=BG)
+        root.title(f"FuryTS61 UNO {VERSION}"+(" · "+tr("Windows 11 x64: probado en hardware") if WINDOWS else ""));root.geometry("1280x740");root.minsize(1120,660);root.configure(bg=BG)
         root.option_add("*Font",(DISPLAY_FAMILY,10))
         for opt,val in (("background",CARD2),("foreground",FG),("selectBackground",ACCENT),("selectForeground",contrast_text(ACCENT))):
             root.option_add("*TCombobox*Listbox."+opt,val)
@@ -2354,6 +2354,8 @@ class Studio:
         if isinstance(msg,tuple) and msg[0]=="firmware":
             report=msg[1];self.set_connected(report.native);self.firmware=report
             self.firmware_text.set(tr(report.message));self.set_status(report.message)
+            if report.mode == "native" and startup_setup.fury_assistent is not None and not self.demo:
+                self.root.after_idle(lambda: startup_setup.fury_assistent.offer(self.root,i18n.LANG,self.firmware,demo=self.demo))
             if report.custom:
                 if startup_setup.option(CONFIG,"calibration_pending") and not self.demo:
                     startup_setup.set_option(CONFIG,"calibration_pending",False);self.resume_profile=None

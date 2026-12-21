@@ -8,6 +8,10 @@ import threading
 import time
 import i18n
 import hardware_setup as hw
+try:
+    import fury_assistent
+except ImportError:
+    fury_assistent = None  # Older distribution packages may omit the optional helper.
 
 NOTICE_VERSION=3
 RISK_TITLE="Aviso de riesgo"
@@ -18,7 +22,7 @@ RISK_BULLETS=(
     "Úsalo bajo tu propio riesgo. Con el firmware original solo funcionan los efectos nativos; el RGB por tecla requiere modificar el firmware.",
     "Haz un respaldo de tu firmware original antes de cualquier cambio y ten un teclado de repuesto a mano.",
 )
-RISK_EXTRA="La recuperación física no está verificada. Esta actualización no flashea el firmware. Windows es experimental y no se ha probado con hardware físico. Los sonidos no requieren modificar el firmware."
+RISK_EXTRA="La recuperación física no está verificada. La configuración no flashea el firmware. Windows 11 x64 fue probado en una unidad física; Windows 10 no está verificado. Los sonidos no requieren modificar el firmware."
 def risk_text():
     return i18n.tr(RISK_LEAD)+"\n\n"+"\n\n".join("• "+i18n.tr(x) for x in RISK_BULLETS)+"\n\n"+i18n.tr(RISK_EXTRA)
 VARIANTS=("Blanco","Negro")
@@ -168,7 +172,7 @@ def run_wizard(config,themes,default_theme,revision,language,theme,assets,demo=F
     from i18n import tr
     register_fonts()
     root=tk.Tk()
-    root.title("FuryTS61 UNO"+(" · "+tr("Windows experimental, sin probar en hardware") if sys.platform=="win32" else ""))
+    root.title("FuryTS61 UNO"+(" · "+tr("Windows 11 x64: probado en hardware") if sys.platform=="win32" else ""))
     width=min(940,root.winfo_screenwidth()-40);height=min(680,root.winfo_screenheight()-70)
     width=max(700,width);height=max(500,height)
     root.geometry(f"{width}x{height}+{max(0,(root.winfo_screenwidth()-width)//2)}+{max(0,(root.winfo_screenheight()-height)//2)}")
@@ -212,6 +216,8 @@ def run_wizard(config,themes,default_theme,revision,language,theme,assets,demo=F
         try:save_setup(config,lang,chosen,variant,themes,revision,**options)
         except (OSError,ValueError) as exc:
             messagebox.showerror("FuryTS61 UNO",str(exc),parent=root);return
+        if fury_assistent is not None:
+            fury_assistent.offer(root,lang,report,checking=checking,demo=demo)
         animating=True;finished=True
         palette,accent,accent2,_,_=themes[chosen]
         bg,_,card,_,line,fg,muted,*_=palette

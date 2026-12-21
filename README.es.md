@@ -9,7 +9,7 @@
 - Úsalo bajo tu propio riesgo. Con el firmware original solo funcionan los efectos nativos; el RGB por tecla requiere modificar el firmware.
 - Haz un respaldo de tu firmware original antes de cualquier cambio y ten un teclado de repuesto a mano.
 
-Recuperación física independiente NO VERIFICADA. Esta actualización no modifica el firmware. El soporte nativo de Windows 11 x64 ya fue probado por el mantenedor con una unidad física TS61/RFG61; Windows 10 y otras unidades siguen sin verificar. El soporte continúa siendo experimental.
+Recuperación física independiente NO VERIFICADA. Esta actualización no modifica el firmware. El soporte nativo de Windows 11 x64 ya fue probado por el mantenedor con una unidad física TS61/RFG61; Windows 10 y otras unidades siguen sin verificar.
 
 [English](README.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -25,7 +25,7 @@ El 21 de diciembre de 2026 se analizó en VirusTotal el archivo publicado `FuryT
 
 **Posible falso positivo, no confirmado.** La aplicación usa HIDAPI para comunicarse con el teclado y PyInstaller para empaquetar la versión de Windows. Esto no demuestra que sean la causa de la detección. La alerta está bajo investigación.
 
-No desactives el antivirus ni ignores sus advertencias. Este análisis no garantiza la ausencia de malware o vulnerabilidades ni verifica la seguridad del firmware. El soporte nativo de Windows 11 x64 ya fue probado por el mantenedor con una unidad física TS61/RFG61; Windows 10 y otras unidades siguen sin verificar. El soporte continúa siendo experimental.
+No desactives el antivirus ni ignores sus advertencias. Este análisis no garantiza la ausencia de malware o vulnerabilidades ni verifica la seguridad del firmware. El soporte nativo de Windows 11 x64 ya fue probado por el mantenedor con una unidad física TS61/RFG61; Windows 10 y otras unidades siguen sin verificar.
 
 [Informe completo de VirusTotal](https://www.virustotal.com/gui/file/50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f08d221f09056d)
 
@@ -33,7 +33,7 @@ SHA-256 del ZIP analizado: `50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f0
 
 <img src="docs/screenshots/virustotal-v4.7.webp" alt="Captura del informe de VirusTotal — 21 de diciembre de 2026" width="360">
 
-Controlador de iluminación RGB por tecla para FuryCube TS61/RFG61 en Linux. El proyecto fue desarrollado por su mantenedor con ayuda de ChatGPT y Claude; parte del código, investigación del firmware, documentación y pruebas fue generada o editada con IA. Es experimental y no oficial.
+Controlador de iluminación RGB por tecla para FuryCube TS61/RFG61 en Linux y Windows 11 x64 (probado en una unidad; Windows 10 aún no verificado). El proyecto fue desarrollado por su mantenedor con ayuda de ChatGPT y Claude; parte del código, investigación del firmware, documentación y pruebas fue generada o editada con IA. Es experimental y no oficial.
 
 **Advertencia:** el software se proporciona sin garantía. Modificar el firmware puede dejar el teclado inutilizable; solo se ha probado en una unidad física. Esta actualización de la aplicación no requiere volver a flashear.
 
@@ -76,7 +76,7 @@ sudo udevadm control --reload-rules
 
 Al actualizar, sustituye reglas antiguas combinadas por las de iluminación. Para revocar acceso Gamer del sistema, elimina la regla opcional, recarga udev y reconecta; revisa reglas antiguas (incluidas 70-furyrgb.rules y 70-furyrgb-ts61.rules). Desactivar Gamer en UNO no elimina reglas.
 
-Reconecta el teclado e inicia `python3 furyrgb.py` sin sudo. Selecciona Español en Idioma. El firmware original de fábrica no proporciona el protocolo RGB individual requerido. La [guía experimental en inglés](firmware/README.md) incluye las comprobaciones obligatorias y el riesgo de dejar el teclado inutilizable. El soporte nativo de Windows 11 x64 ya fue probado por el mantenedor con una unidad física TS61/RFG61; Windows 10 y otras unidades siguen sin verificar. El soporte continúa siendo experimental.
+Reconecta el teclado e inicia `python3 furyrgb.py` sin sudo. Selecciona Español en Idioma. El firmware original de fábrica no proporciona el protocolo RGB individual requerido. La [guía experimental en inglés](firmware/README.md) incluye las comprobaciones obligatorias y el riesgo de dejar el teclado inutilizable. El soporte nativo de Windows 11 x64 ya fue probado por el mantenedor con una unidad física TS61/RFG61; Windows 10 y otras unidades siguen sin verificar.
 
 Consulta el [README completo en inglés](README.md) para compatibilidad, usos, pruebas y solución de problemas.
 
@@ -98,19 +98,29 @@ Activa Música → Seguir al cerrar la ventana (activado por defecto) e inicia e
 
 Para consultar o detenerlo sin abrir la ventana: `python3 furyrgb.py music-status` / `python3 furyrgb.py music-stop`. Si usas el paquete de Arch, sustituye `python3 furyrgb.py` por `furyrgb-ts61`. No modifica el firmware ni se inicia automáticamente tras reiniciar.
 
-## Windows (experimental)
+## Instalar en Windows
 
-En Windows 10/11 x64 instala Python 3.12 con Tcl/Tk y ejecuta desde PowerShell en el repositorio:
+**Soporte nativo de Windows 11 x64, probado con un teclado físico.** Windows 10 x64 aún no se ha verificado.
 
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-windows.txt
-.\.venv\Scripts\python.exe furyrgb.py --demo
-.\.venv\Scripts\python.exe furyrgb.py device-info
-.\.venv\Scripts\python.exe furyrgb.py
+1. Descarga el ZIP de Windows x64 desde [Releases](https://github.com/amirlopezrodriguezchristian-commits/FuryTS61-UNO/releases).
+2. Extrae todo el ZIP y conserva la carpeta `_internal` junto al ejecutable.
+3. Abre `FuryTS61-UNO.exe`. No necesitas comandos ni permisos de administrador para el uso normal.
+
+Con firmware original solo se dispone de efectos RGB nativos; para RGB por tecla se necesita firmware personalizado compatible. No reemplaces los drivers HID.
+
+### Firmware — Fury Assistent (versión en desarrollo)
+
+Los comandos de PowerShell anteriores solo abrían la aplicación o consultaban el dispositivo; no flasheaban. Al terminar la configuración del código fuente, Fury Assistent se ofrece si solo se confirman efectos nativos. En Linux, cierra UNO y sus efectos en segundo plano y abre una terminal en la raíz del repositorio completo:
+
+```bash
+python3 fury_assistent.py
 ```
 
-También existe un flujo de GitHub Actions que prepara un ZIP portátil para Windows. No reemplaces los drivers HID ni flashees el teclado desde este port. Se requiere el firmware personalizado compatible ya instalado. La captura WASAPI utiliza únicamente la salida de audio. El soporte nativo de Windows 11 x64 ya fue probado por el mantenedor con una unidad física TS61/RFG61; Windows 10 y otras unidades siguen sin verificar. El soporte continúa siendo experimental.
+Lee primero la [guía de firmware con los comandos manuales](firmware/README.md). El asistente guía las etapas existentes y conserva las confirmaciones manuales, los dos respaldos y las verificaciones. La recuperación física no está verificada. En Windows solo muestra orientación: el flasheo no está implementado. El asistente nuevo no se ha probado en hardware y no está incluido en el ZIP v4.7 ya publicado.
+
+### Ejecutar desde el código fuente
+
+Instala Python 3.12 x64 con Tcl/Tk, abre PowerShell en el repositorio y ejecuta `install-windows.cmd` y después `launch-windows.cmd`.
 
 ## Gamer y colores automáticos (3.9)
 
