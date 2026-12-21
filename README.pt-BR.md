@@ -9,7 +9,7 @@
 - Use por sua conta e risco. Com o firmware original, somente os efeitos nativos funcionam; o RGB por tecla exige modificar o firmware.
 - Faça um backup do firmware original antes de qualquer alteração e tenha um teclado reserva à mão.
 
-Recuperação física independente NÃO VERIFICADA. Esta atualização não modifica o firmware. Windows é experimental, sem testes em hardware físico.
+Recuperação física independente NÃO VERIFICADA. Esta atualização não modifica o firmware. O suporte nativo ao Windows 11 x64 foi testado pelo mantenedor em uma unidade física TS61/RFG61; Windows 10 e outras unidades ainda não foram verificados. O suporte continua experimental.
 
 [English](README.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -25,7 +25,7 @@ Em 21 de dezembro de 2026, o arquivo publicado `FuryTS61-UNO-Windows-x64.zip` fo
 
 **Possível falso positivo, não confirmado.** O aplicativo usa HIDAPI para se comunicar com o teclado e PyInstaller para empacotar a versão do Windows. Isso não comprova a causa da detecção. O alerta está sob investigação.
 
-Não desative o antivírus nem ignore os avisos de segurança. Esta análise não garante a ausência de malware ou vulnerabilidades nem verifica a segurança do firmware. O Windows continua experimental e a compatibilidade com hardware físico ainda não foi verificada.
+Não desative o antivírus nem ignore os avisos de segurança. Esta análise não garante a ausência de malware ou vulnerabilidades nem verifica a segurança do firmware. O suporte nativo ao Windows 11 x64 foi testado pelo mantenedor em uma unidade física TS61/RFG61; Windows 10 e outras unidades ainda não foram verificados. O suporte continua experimental.
 
 [Relatório completo do VirusTotal](https://www.virustotal.com/gui/file/50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f08d221f09056d)
 
@@ -38,6 +38,12 @@ Controlador de iluminação RGB por tecla para FuryCube TS61/RFG61 no Linux. O p
 **Aviso:** o software é fornecido sem garantia. Modificar o firmware pode inutilizar o teclado; apenas uma unidade física foi testada. Esta atualização do aplicativo não exige regravar o firmware.
 
 Confira o modelo com `lsusb | grep 0603:0061`. O identificador não comprova a revisão de firmware.
+
+## Suporte nativo ao Windows — teste físico
+
+21 de dezembro de 2026 — testes relatados pelo mantenedor em um Dell Inspiron 14-3467 com Windows 11 e uma unidade TS61/RFG61 com firmware compatível: inicialização, assistente, interface, macros, visualizadores musicais, efeitos Gamer, efeitos nativos, pintura por tecla, sons e Música e Gamer em segundo plano (11/12 verificações). Reconexão automática pendente: ao desconectar apareceu `read error`. Windows 10, outras unidades, todos os efeitos, FPS e recuperação independente não foram verificados. O firmware não foi modificado para estes testes.
+
+**Microsoft Defender SmartScreen:** a versão portátil de terceiros mostrou o aviso de proteção do PC durante o teste do mantenedor. A reputação desconhecida do arquivo ou editor pode causar esse aviso; ele não comprova se o arquivo é malicioso ou seguro. Consulte os detalhes do editor, valide o SHA-256 do ZIP e analise com o Defender. Não ignore o aviso nem desative o antivírus enquanto a detecção do VirusTotal não for esclarecida. [Documentação da Microsoft](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
 
 ## Notas de versões
 
@@ -70,7 +76,7 @@ sudo udevadm control --reload-rules
 
 Ao atualizar, substitua regras antigas combinadas pelas de iluminação. Para revogar Gamer no sistema, remova a regra opcional, recarregue o udev e reconecte; revise regras antigas (incluindo 70-furyrgb.rules e 70-furyrgb-ts61.rules). Desativar Gamer no UNO não remove regras.
 
-Reconecte o teclado e inicie `python3 furyrgb.py` sem sudo. Escolha Português (Brasil) no menu Idioma. O firmware original de fábrica não fornece o protocolo RGB individual necessário. O [guia experimental em inglês](firmware/README.md) descreve as verificações obrigatórias e o risco de inutilizar o teclado. Windows 10/11 x64 tem suporte experimental a partir da versão 3.5, ainda sem validação em hardware real.
+Reconecte o teclado e inicie `python3 furyrgb.py` sem sudo. Escolha Português (Brasil) no menu Idioma. O firmware original de fábrica não fornece o protocolo RGB individual necessário. O [guia experimental em inglês](firmware/README.md) descreve as verificações obrigatórias e o risco de inutilizar o teclado. O suporte nativo ao Windows 11 x64 foi testado pelo mantenedor em uma unidade física TS61/RFG61; Windows 10 e outras unidades ainda não foram verificados. O suporte continua experimental.
 
 Consulte o [README completo em inglês](README.md) para compatibilidade, uso, testes e solução de problemas.
 
@@ -84,7 +90,7 @@ sudo modprobe uinput
 sudo setfacl -m "u:$USER:rw" /dev/uinput
 ```
 
-Isso permite que processos do seu usuário enviem entradas virtuais enquanto o dispositivo existir. Não execute UNO como root. Após parar e fechar o aplicativo, remova a permissão com `sudo setfacl -x "u:$USER" /dev/uinput`. O RGB não precisa dessa permissão. Windows usa SendInput sem elevação; aplicativos protegidos podem rejeitar eventos. Nenhuma tentativa de contornar restrições. Feche normalmente para liberar as teclas; encerramento forçado no Windows pode deixar uma tecla simulada pressionada. Testes de entrada em sessões reais estão pendentes.
+Isso permite que processos do seu usuário enviem entradas virtuais enquanto o dispositivo existir. Não execute UNO como root. Após parar e fechar o aplicativo, remova a permissão com `sudo setfacl -x "u:$USER" /dev/uinput`. O RGB não precisa dessa permissão. Windows usa SendInput sem elevação; aplicativos protegidos podem rejeitar eventos. Nenhuma tentativa de contornar restrições. Feche normalmente para liberar as teclas; encerramento forçado no Windows pode deixar uma tecla simulada pressionada. O teste básico de macros no Windows 11 funcionou; testes abrangentes continuam pendentes.
 
 ## Música em segundo plano (3.4)
 
@@ -104,13 +110,13 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe furyrgb.py
 ```
 
-Há também um fluxo do GitHub Actions que prepara um ZIP portátil para Windows. Não substitua os drivers HID nem grave firmware por este port. É necessário ter o firmware personalizado compatível já instalado. O WASAPI captura apenas a saída de áudio. Os adaptadores passaram em testes simulados; o executável e o teclado em Windows ainda precisam de testes reais.
+Há também um fluxo do GitHub Actions que prepara um ZIP portátil para Windows. Não substitua os drivers HID nem grave firmware por este port. É necessário ter o firmware personalizado compatível já instalado. O WASAPI captura apenas a saída de áudio. O suporte nativo ao Windows 11 x64 foi testado pelo mantenedor em uma unidade física TS61/RFG61; Windows 10 e outras unidades ainda não foram verificados. O suporte continua experimental.
 
 ## Gamer e cores automáticas (3.9)
 
 A aba Gamer inclui 28 efeitos reativos e cinco variantes FNF. Em **Personalizar FNF**, escolha quatro teclas físicas distintas (D/F/J/K, A/S/K/L, Z/X/N/M ou uma combinação personalizada), quatro cores e o brilho em repouso. Salve a configuração em perfis. As alterações afetam somente a iluminação, não as teclas configuradas no jogo. FNF combo reage a pressionamentos próximos, não à pontuação do jogo. FNF musical pulsa com o áudio do sistema. Inicie e minimize a janela para jogar. Parar libera a entrada. Com **Continuar Gamer ao fechar** ativo, o processo em segundo plano mantém o efeito e as opções FNF; ao reabrir, o controle retorna ao aplicativo. No modo demo, clique nas teclas da prévia. Fn pode não gerar eventos USB. No Linux, atualize a regra udev acima e reconecte. Nenhuma tecla é registrada ou transmitida.
 
-Há 86 visualizadores musicais. Em Música ou Gamer → Fonte das cores, escolha Manual, Cores pelo áudio, Capa do álbum ou **Capa + ritmo**. A última opção combina as cores da capa com as frequências do áudio. A capa vem do reprodutor (MPRIS com playerctl/Pillow no Linux, WinRT no Windows). Se não houver capa, as cores são derivadas do áudio. No FNF, a fonte automática substitui temporariamente as quatro cores sem apagar a paleta manual. Também funciona no visualizador em segundo plano. Nenhum áudio é gravado ou enviado; apenas capas HTTPS de servidores permitidos ou imagens locais são usadas. O Windows 3.9 ainda precisa de testes físicos.
+Há 86 visualizadores musicais. Em Música ou Gamer → Fonte das cores, escolha Manual, Cores pelo áudio, Capa do álbum ou **Capa + ritmo**. A última opção combina as cores da capa com as frequências do áudio. A capa vem do reprodutor (MPRIS com playerctl/Pillow no Linux, WinRT no Windows). Se não houver capa, as cores são derivadas do áudio. No FNF, a fonte automática substitui temporariamente as quatro cores sem apagar a paleta manual. Também funciona no visualizador em segundo plano. Nenhum áudio é gravado ou enviado; apenas capas HTTPS de servidores permitidos ou imagens locais são usadas. A versão 4.7 foi testada no Windows 11; as capas não foram verificadas separadamente.
 
 ## Fury Strike e reprodução atual
 

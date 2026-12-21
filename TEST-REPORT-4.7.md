@@ -19,3 +19,12 @@
 - Physical bootloader recovery or any new firmware claim.
 
 A release candidate should be tried on the maintainer's Linux TS61, then built and tested on Windows before wider publication.
+
+
+## Physical Windows 11 validation — 2026-12-21 (maintainer report)
+
+December 21, 2026 — maintainer-reported tests on a Dell Inspiron 14-3467 with Windows 11 and one TS61/RFG61 with compatible firmware: launch, setup, GUI, macros, music visualization, Gaming effects, native effects, per-key painting, key sounds, and both Music and Gaming in the background passed (11/12 checks). Automatic reconnection is pending: disconnecting produced a `read error`. Windows 10, other keyboards, exhaustive effect coverage, FPS and independent recovery are not verified. No firmware change was made for these tests.
+
+**Microsoft Defender SmartScreen:** the portable third-party build triggered “Windows protected your PC” in the maintainer's test. Unknown file or publisher reputation can cause this warning; it does not establish whether the file is malicious or safe. Inspect publisher details, verify the ZIP SHA-256 against the published value and scan with Defender. Do not bypass the warning or disable antivirus while the VirusTotal detection remains unresolved. [Microsoft documentation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
+
+This addendum records a subsequent test; original offline results above are retained as historical context.

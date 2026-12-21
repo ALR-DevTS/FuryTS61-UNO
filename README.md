@@ -9,7 +9,7 @@
 - Use at your own risk. With stock firmware, only native lighting effects work; per-key RGB requires firmware modification.
 - Back up your original firmware before making any changes and keep a spare keyboard available.
 
-Independent physical recovery is NOT VERIFIED. This application update does not modify firmware. Windows is experimental and has not been tested on physical hardware.
+Independent physical recovery is NOT VERIFIED. This application update does not modify firmware. Windows 11 x64 native support is now physically tested on one TS61/RFG61 by the maintainer; Windows 10 and other units remain unverified. Support remains experimental.
 
 [English](README.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md)
 
@@ -25,7 +25,7 @@ On December 21, 2026, the published `FuryTS61-UNO-Windows-x64.zip` was scanned i
 
 **Potential false positive, not confirmed.** The application uses HIDAPI to communicate with the keyboard and PyInstaller to package the Windows build. These facts do not establish the cause of the detection. The alert is under investigation.
 
-Do not disable your antivirus or bypass security warnings. This scan does not guarantee the absence of malware or vulnerabilities and does not verify firmware safety. Windows remains experimental and physical hardware compatibility is not yet verified.
+Do not disable your antivirus or bypass security warnings. This scan does not guarantee the absence of malware or vulnerabilities and does not verify firmware safety. Windows 11 x64 native support is now physically tested on one TS61/RFG61 by the maintainer; Windows 10 and other units remain unverified. Support remains experimental.
 
 [Full VirusTotal report](https://www.virustotal.com/gui/file/50bc3346e117e275a2e611faf7e1c6ce7137197fad673aad57f08d221f09056d)
 
@@ -44,6 +44,12 @@ This is an independent, unofficial project. It is not affiliated with FuryCube, 
 Check the supported model: `lsusb | grep 0603:0061`. USB ID alone does not establish exact firmware or board revision.
 
 **Firmware changes remain separate.** For actual firmware maintenance, do not attempt firmware maintenance without a manufacturer-documented hardware-specific procedure and independently verified recovery. The setup never flashes.
+
+## Windows native support — physical test
+
+December 21, 2026 — maintainer-reported tests on a Dell Inspiron 14-3467 with Windows 11 and one TS61/RFG61 with compatible firmware: launch, setup, GUI, macros, music visualization, Gaming effects, native effects, per-key painting, key sounds, and both Music and Gaming in the background passed (11/12 checks). Automatic reconnection is pending: disconnecting produced a `read error`. Windows 10, other keyboards, exhaustive effect coverage, FPS and independent recovery are not verified. No firmware change was made for these tests.
+
+**Microsoft Defender SmartScreen:** the portable third-party build triggered “Windows protected your PC” in the maintainer's test. Unknown file or publisher reputation can cause this warning; it does not establish whether the file is malicious or safe. Inspect publisher details, verify the ZIP SHA-256 against the published value and scan with Defender. Do not bypass the warning or disable antivirus while the VirusTotal detection remains unresolved. [Microsoft documentation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
 
 ## Release notes
 
@@ -71,7 +77,7 @@ Check the supported model: `lsusb | grep 0603:0061`. USB ID alone does not estab
 
 | Requirement | Details |
 |---|---|
-| Operating system | Linux (developed for CachyOS/Arch Linux); Windows 10/11 x64 (experimental, hardware validation pending) |
+| Operating system | Linux (developed for CachyOS/Arch Linux); Windows 11 x64 (native, tested on one unit; experimental); Windows 10 x64 (not physically tested) |
 | Device | FuryCube TS61/RFG61, USB ID `0603:0061` |
 | Firmware | Compatible Stage 2 Hotfix, custom HID protocol `86 54 53 02` |
 | UI | Python 3 with Tkinter |
@@ -82,7 +88,7 @@ Version 3.5 introduced an **experimental Windows port**. Version 3.8 added backg
 61-key map, 86 visualizers, eleven themes, three languages and existing lighting
 protocol. Windows uses HIDAPI and WASAPI loopback instead of Linux hidraw and
 PulseAudio. Background playback uses a Windows user-session file-lock handoff.
-Version 3.5 was built successfully by GitHub Actions. The new 3.9 modules have offline tests; actual Windows Raw Input, WinRT media artwork, audio capture and physical LED output still require real testing. The Linux
+Version 3.5 was built successfully by GitHub Actions. The new 3.9 modules have offline tests; Windows 11 music, gaming and physical LED output were subsequently tested by the maintainer in v4.7; WinRT artwork and exhaustive coverage remain unverified. The Linux
 3.4 background playback feature was tested by the maintainer on CachyOS.
 
 **Stock firmware does not provide the custom protocol required by this application.** Different hardware revisions may share the same model name. Try demo mode first. The [experimental firmware guide](firmware/README.md) is intentionally separate from the application setup. Firmware modification may permanently disable the keyboard.
@@ -346,7 +352,7 @@ sudo modprobe uinput
 sudo setfacl -m "u:$USER:rw" /dev/uinput
 ```
 
-This grants **your user** access to the virtual input device for the current device lifetime; other processes running as your user can also use it. Do not execute UNO as root. Stop macros and close the app before revoking the temporary grant with `sudo setfacl -x "u:$USER" /dev/uinput`. The ACL may disappear on reboot or device recreation. On Windows the app uses the standard [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) API without elevation; protected applications may reject it. There is no bypass. Windows and genuine input on both platforms still require physical-session testing.
+This grants **your user** access to the virtual input device for the current device lifetime; other processes running as your user can also use it. Do not execute UNO as root. Stop macros and close the app before revoking the temporary grant with `sudo setfacl -x "u:$USER" /dev/uinput`. The ACL may disappear on reboot or device recreation. On Windows the app uses the standard [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) API without elevation; protected applications may reject it. There is no bypass. Basic macro input worked in the maintainer's Windows 11 test; comprehensive input testing remains pending.
 
 **Use:** Open Macros & AFK, choose WASD, press Start, confirm and switch to an allowed target within three seconds. To stop, return to UNO, click Stop, or close it normally. A forcibly terminated Windows process may not release a synthetic held key; use normal Stop/Close. Only RGB playback remains eligible for background worker mode.
 
@@ -373,7 +379,7 @@ python3 test_now_playing.py
 python3 test_windows_backend.py
 ```
 
-The tests cover the simulated HID protocol, frame construction, theme palettes, language mappings and detached worker handoff/stop using a fake audio reader and keyboard. Windows adapter tests verify vendor-interface selection, report framing, protocol checks, loopback-only capture, and teardown with simulated dependencies. The original custom protocol worked on one physical device. The latest UI has not been verified on a real display or keyboard in the development environment. Please report issues with the version, operating system, USB ID, firmware stage and non-sensitive error logs. Do not upload private firmware dumps.
+The tests cover the simulated HID protocol, frame construction, theme palettes, language mappings and detached worker handoff/stop using a fake audio reader and keyboard. Windows adapter tests verify vendor-interface selection, report framing, protocol checks, loopback-only capture, and teardown with simulated dependencies. The original custom protocol worked on one physical device. The maintainer subsequently verified the v4.7 Windows UI on a real display and keyboard; the development environment itself has no physical keyboard. Please report issues with the version, operating system, USB ID, firmware stage and non-sensitive error logs. Do not upload private firmware dumps.
 
 ## Project layout
 
