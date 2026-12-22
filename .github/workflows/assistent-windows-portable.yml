@@ -1,4 +1,4 @@
-name: Build Fury Assistent 0.2 Windows portable
+name: Build Fury Assistent Windows hardware test
 on:
   push:
     branches: [assistent-windows-portable-build]
@@ -18,11 +18,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest -Uri 'https://github.com/ALR-DevTS/FuryTS61-UNO/releases/download/assistent-v0.2-beta/Fury-Assistent-0.2-Windows-Portable-Source.zip' -OutFile source.zip
-          if ((Get-FileHash source.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '884c15d20249c3478faea5f19773bc886ab0d64345dbf2de5ef22971bc5f0366') { throw 'Source SHA-256 mismatch' }
+          Invoke-WebRequest -Uri 'https://github.com/ALR-DevTS/FuryTS61-UNO/releases/download/assistent-v0.2-beta/Fury-Assistent-0.2-Windows-Hardware-Test-Source.zip' -OutFile source.zip
+          if ((Get-FileHash source.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5b9a958e0c6b9869d9b26007fab6781f4df13bdd3f1cab4ddbfbae990a0b9ca5') { throw 'Source SHA-256 mismatch' }
           Expand-Archive source.zip -DestinationPath source
       - name: Install pinned build dependencies and test
-        working-directory: source/Fury-Assistent-0.2-Windows-Portable
+        working-directory: source/Fury-Assistent-0.2-Windows-Hardware-Test
         shell: pwsh
         run: |
           python -m pip install --only-binary=:all: -r requirements-portable-windows.txt
@@ -32,12 +32,12 @@ jobs:
           python windows_notices.py third-party-notices
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package single EXE
-        working-directory: source/Fury-Assistent-0.2-Windows-Portable
+        working-directory: source/Fury-Assistent-0.2-Windows-Hardware-Test
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --console --hide-console hide-early --noupx --name Fury-Assistent-0.2-Windows-x64 --add-data "assets:assets" --add-data "AUDIT.md:." --add-data "LICENSE:." --add-data "third-party-notices:third-party-notices" --hidden-import hid --hidden-import PIL.ImageTk portable_entry.py
+          python -m PyInstaller --noconfirm --clean --onefile --console --hide-console hide-early --noupx --name Fury-Assistent-0.2-Windows-Hardware-Test-x64 --add-data "assets:assets" --add-data "AUDIT.md:." --add-data "LICENSE:." --add-data "third-party-notices:third-party-notices" --hidden-import hid --hidden-import PIL.ImageTk portable_entry.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = (Resolve-Path 'dist/Fury-Assistent-0.2-Windows-x64.exe').Path
+          $exe = (Resolve-Path 'dist/Fury-Assistent-0.2-Windows-Hardware-Test-x64.exe').Path
           $proc = Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru -RedirectStandardOutput 'portable-smoke.log' -RedirectStandardError 'portable-smoke-error.log'
           Get-Content portable-smoke.log
           Get-Content portable-smoke-error.log
@@ -45,12 +45,12 @@ jobs:
           if (-not (Select-String -Path portable-smoke.log -SimpleMatch 'Portable runtime OK')) { throw 'Smoke test missing success' }
           New-Item -ItemType Directory -Force output
           Copy-Item $exe output/
-          (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() + '  Fury-Assistent-0.2-Windows-x64.exe' | Set-Content -Encoding ascii output/Fury-Assistent-0.2-Windows-x64.sha256
-          Compress-Archive -Path third-party-notices -DestinationPath output/Fury-Assistent-0.2-Windows-NOTICES.zip
+          (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() + '  Fury-Assistent-0.2-Windows-Hardware-Test-x64.exe' | Set-Content -Encoding ascii output/Fury-Assistent-0.2-Windows-Hardware-Test-x64.sha256
+          Compress-Archive -Path third-party-notices -DestinationPath output/Fury-Assistent-0.2-Windows-Hardware-Test-NOTICES.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: Fury-Assistent-0.2-Windows-x64
-          path: source/Fury-Assistent-0.2-Windows-Portable/output/*
+          name: Fury-Assistent-0.2-Windows-Hardware-Test-x64
+          path: source/Fury-Assistent-0.2-Windows-Hardware-Test/output/*
           if-no-files-found: error
   publish:
     needs: build
@@ -61,10 +61,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: Fury-Assistent-0.2-Windows-x64
+          name: Fury-Assistent-0.2-Windows-Hardware-Test-x64
           path: output
       - name: Publish only tested assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload assistent-v0.2-beta output/Fury-Assistent-0.2-Windows-x64.exe output/Fury-Assistent-0.2-Windows-x64.sha256 output/Fury-Assistent-0.2-Windows-NOTICES.zip --repo ALR-DevTS/FuryTS61-UNO
+          gh release upload assistent-v0.2-beta output/Fury-Assistent-0.2-Windows-Hardware-Test-x64.exe output/Fury-Assistent-0.2-Windows-Hardware-Test-x64.sha256 output/Fury-Assistent-0.2-Windows-Hardware-Test-NOTICES.zip --repo ALR-DevTS/FuryTS61-UNO
